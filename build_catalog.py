@@ -170,6 +170,29 @@ def assemble(channel_rows):
     return songs
 
 
+# Asian-language karaoke channels: the language says the genre (MusicBrainz rarely tags these artists, and asking costs 1 s each)
+LANG_GENRE = {'Korean': 'K-Pop', 'Japanese': 'J-Pop', 'Mandarin': 'C-Pop', 'Cantonese': 'C-Pop', 'Hokkien': 'C-Pop'}
+
+
+def add_genres(songs, cache):
+    """{artist lower: genre}: language genre for Asian channels, MusicBrainz (cached) for the most-sung other artists."""
+    langs = {}
+    for s in songs:
+        langs.setdefault(s[1].lower(), Counter())[s[3]] += 1
+    genres = {a: LANG_GENRE[c.most_common(1)[0][0]] for a, c in langs.items() if c.most_common(1)[0][0] in LANG_GENRE}
+    counts = Counter(s[1].lower() for s in songs)
+    fails = 0
+    for artist, _ in [x for x in counts.most_common() if x[0] not in genres][:TOP_ARTISTS_FOR_GENRE]:
+        g = cache.get(artist)
+        if g is None and fails < 10:  # MusicBrainz down / refusing this runner: stop asking after 10 failures in a row
+            g = genre_of(artist)
+            fails = fails + 1 if g is None else 0
+            time.sleep(1.1)
+        if g:
+            genres[artist] = g
+    return genres
+
+
 def main():
     try:
         old = json.load(open('catalog.json', encoding='utf-8'))
@@ -194,17 +217,7 @@ def main():
     if len(songs) < floor:
         sys.exit('Only %d songs found (YouTube may be blocking the runner) - keeping the old catalog.' % len(songs))
 
-    cache = old.get('genres', {})
-    counts = Counter(s[1].lower() for s in songs)
-    genres, fails = {}, 0
-    for artist, _ in counts.most_common(TOP_ARTISTS_FOR_GENRE):
-        g = cache.get(artist)
-        if g is None and fails < 10:  # MusicBrainz down: stop asking after 10 failures in a row
-            g = genre_of(artist)
-            fails = fails + 1 if g is None else 0
-            time.sleep(1.1)
-        if g:
-            genres[artist] = g
+    genres = add_genres(songs, old.get('genres', {}))
     with open('catalog.json.tmp', 'w', encoding='utf-8') as f:  # write then rename: a crash never leaves half a file
         json.dump({'updated': str(date.today()), 'songs': songs, 'genres': genres}, f, ensure_ascii=False, separators=(',', ':'))
     os.replace('catalog.json.tmp', 'catalog.json')
@@ -259,6 +272,8 @@ def selftest():
         ('張學友/鄺美雲-我的心只有你沒有他', ('張學友/鄺美雲', '我的心只有你沒有他')),
         ('AC/DC - 背叛', ('AC/DC', '背叛')),
     ]
+    g = add_genres([['a', 'IU', 'x', 'Korean'], ['b', 'IU', 'y', 'Korean'], ['c', 'Adele', 'z', 'English']], {'adele': 'Pop'})
+    assert g == {'iu': 'K-Pop', 'adele': 'Pop'}, g
     for title, want in cases:
         got = split(title)
         assert got == want, (title, got, want)
