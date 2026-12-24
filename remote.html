@@ -42,8 +42,9 @@
   <p id="miclink" class="muted"></p>
   <label class="muted">Mic volume on TV <input type="range" id="micvol" min="0" max="100" value="80" style="width:100%"></label>
   <div class="muted">Mic effect</div>
-  <div class="row" id="micfx"><button data-fx="none">None</button><button data-fx="echo">Echo</button><button data-fx="reverb">Reverb</button><button data-fx="stadium">Stadium</button></div>
+  <div class="row" id="micfx"><button data-fx="none">None</button><button data-fx="studio">Studio</button><button data-fx="echo">Echo</button><button data-fx="reverb">Reverb</button><button data-fx="stadium">Stadium</button></div>
   <p class="muted">Hold the phone like a mic, close to your mouth. If it squeals, turn the TV volume down or step away from the TV. Keep this page open while singing.</p>
+  <p class="muted">iPhone tip: while the mic is live, if you see Mic Mode in Control Center, choose Wide Spectrum (or Standard), not Voice Isolation. Keep the phone on the same Wi-Fi as the TV, turn on the TV's Game mode and use the TV speakers (Bluetooth speakers add delay).</p>
 </div>
 <div class="row" id="reacts"><button data-r="clap">👏</button><button data-r="heart">❤️</button><button data-r="fire">🔥</button><button data-r="party">🎉</button></div>
 
@@ -114,7 +115,7 @@ function retry() {
 
 function connect() {
   clearTimeout(openTimer); clearTimeout(retryTimer); retryTimer = null;
-  if (peer) { var old = peer; peer = null; conn = null; micCall = null; old.destroy(); } // handlers below ignore events from old peers
+  if (peer) { var old = peer; peer = null; conn = null; micCall = null; dropPcm(); old.destroy(); } // handlers below ignore events from old peers
   if (!tvId) { $('#cform').style.display = ''; return $('#status').textContent = 'Scan the QR code on the TV, or type the code it shows:'; }
   localStorage.tvId = tvId;
   if (!window.Peer) return $('#status').textContent = 'Could not load the connection library — check your internet and reload.';
@@ -130,9 +131,9 @@ function connect() {
       clearTimeout(openTimer); delay = 3000; pending = 0;
       $('#status').textContent = '✅ Connected to TV'; $('#cform').style.display = 'none';
       send({ t: 'artists' });
-      if (micStream) startCall(); // the mic was live before the drop: carry on singing
+      if (micStream) startMicLink(); // the mic was live before the drop: carry on singing
     });
-    c.on('close', function () { if (dead() || c !== conn) return; conn = null; dropCall(); $('#status').textContent = 'Disconnected — retrying…'; retry(); });
+    c.on('close', function () { if (dead() || c !== conn) return; conn = null; dropCall(); dropPcm(); $('#status').textContent = 'Disconnected — retrying…'; retry(); });
     c.on('data', onData);
   });
   // lost the PeerJS server only (phone slept): the TV link may still work, just re-register
@@ -169,6 +170,7 @@ function onData(m) {
       artists.map(function (a, i) { return '<button data-a="' + i + '">' + esc(a.name) + '</button>'; }).join('') + '</div>' : '';
   }
   if (m.t === 'game') onGame(m);
+  if (m.t === 'micping') pcmPing(m);
   if (m.t === 'results') {
     pending = Math.max(0, pending - 1);
     // an older, slower search must not overwrite a newer one (exact when the TV echoes q, else wait for the last reply)
@@ -257,25 +259,38 @@ $('#lform').onsubmit = function (e) {
 $('#kform').onsubmit = function (e) { e.preventDefault(); if (send({ t: 'key', key: $('#key').value.trim() })) $('#key').value = ''; };
 
 // phone as microphone: stream the mic to the TV (WebRTC, direct on the same Wi-Fi)
-var micCall = null, micStream = null, wake = null;
+var micCall = null, micStream = null, micKeep = null, wake = null;
 $('#mic').onclick = function () {
   if (micStream) return stopMic();
   if (!myName()) return;
   if (!conn || !conn.open) return $('#status').textContent = 'Connect to the TV first.';
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return $('#status').textContent = 'This browser can’t share the mic — open this page in Chrome or Safari (not an in-app browser).';
   $('#mic').disabled = true; // the permission prompt can take a while: no double start
-  // no phone-call processing: it chops and pumps singing, and can't cancel the TV speakers anyway
-  navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1, latency: 0 } }).then(function (st) {
+  // made inside the tap: iPhones only let a page start audio from a tap
+  if (AC && window.AudioWorkletNode && !micCtx) try { micCtx = new AC({ latencyHint: 'interactive' }); micCtx.resume(); } catch (e) { micCtx = null; }
+  audioSession('record'); // Safari 16.4+: a recording session, not a phone call (no voice processing / ducking)
+  // the mic is opened once and kept until the page closes: iPhones run a voice processor for the first seconds of every new capture
+  var live = micKeep && micKeep.getAudioTracks().some(function (t) { return t.readyState === 'live'; });
+  (live ? Promise.resolve(micKeep) : openMic()).then(function (st) {
     $('#mic').disabled = false;
-    micStream = st;
-    st.getAudioTracks().forEach(function (t) { t.onended = stopMic; }); // iOS ends the mic when you switch apps
+    micStream = micKeep = st;
+    st.getAudioTracks().forEach(function (t) { t.onended = releaseMic; }); // iOS ends the mic when you switch apps
     $('#mic').textContent = '🔴 Mic is live — tap to stop'; $('#micbox').style.display = '';
-    if (conn && conn.open) startCall();
+    if (conn && conn.open) startMicLink();
     lockScreen();
-  }, function (err) { $('#mic').disabled = false; $('#status').textContent = err && /NotFound|Overconstrained/.test(err.name) ? 'No microphone found on this phone' : 'Mic blocked — allow the microphone for this page in your browser settings.'; });
+  }, function (err) { $('#mic').disabled = false; closeCtx(); audioSession('auto'); $('#status').textContent = err && /NotFound|Overconstrained/.test(err.name) ? 'No microphone found on this phone' : 'Mic blocked — allow the microphone for this page in your browser settings.'; });
 };
-// mic effect, applied on the TV; remembered on this phone
-var micFx = /^(none|echo|reverb|stadium)$/.test(localStorage.micfx) ? localStorage.micfx : 'none';
+// no phone-call processing: it chops and pumps singing, and can't cancel the TV speakers anyway.
+// Plain false (not exact): stricter forms can throw on iPhones; then retry with less.
+function openMic() {
+  var gum = function (a) { return navigator.mediaDevices.getUserMedia({ audio: a }); };
+  return gum({ echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1, latency: 0 }).catch(function (e) {
+    if (!e || !/Overconstrained|TypeError/.test(e.name)) throw e;
+    return gum({ echoCancellation: false }).catch(function () { return gum(true); });
+  });
+}
+// mic effect, applied on the TV; remembered on this phone. Studio (light compression + a little reverb) by default
+var micFx = /^(none|studio|echo|reverb|stadium)$/.test(localStorage.micfx) ? localStorage.micfx : 'studio';
 function fxUI() { Array.prototype.forEach.call(document.querySelectorAll('#micfx button'), function (b) { b.className = b.dataset.fx === micFx ? 'on' : ''; }); }
 function sendFx() { if (conn && conn.open) conn.send({ t: 'micfx', fx: micFx }); }
 $('#micfx').onclick = function (e) { var b = e.target.closest('[data-fx]'); if (b) { micFx = localStorage.micfx = b.dataset.fx; fxUI(); sendFx(); } };
@@ -307,15 +322,72 @@ function linkCheck(c) {
     if (!pair) r.forEach(function (s) { if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') pair = s; });
     if (pair) local = r.get(pair.localCandidateId);
     var ms = pair && pair.currentRoundTripTime != null ? Math.round(pair.currentRoundTripTime * 500) + ' ms one way' : '';
-    var t = !local ? 'Connecting the mic…' : local.candidateType === 'relay' ? '⚠️ Mic goes through an internet relay (slow). Put this phone on the same Wi-Fi as the TV (not mobile data, not a guest network).' + (ms ? ' ' + ms : '') : '✅ Direct over Wi-Fi' + (ms ? ' · ' + ms : '');
+    var t = 'Compatibility mode (call audio, more delay) · ' + (!local ? 'Connecting the mic…' : local.candidateType === 'relay' ? '⚠️ Mic goes through an internet relay (slow). Put this phone on the same Wi-Fi as the TV (not mobile data, not a guest network).' + (ms ? ' ' + ms : '') : 'Direct over Wi-Fi' + (ms ? ' · ' + ms : ''));
     $('#miclink').textContent = t;
   }).catch(function () {});
   setTimeout(function () { linkCheck(c); }, 3000);
 }
 function dropCall() { if (micCall) { var c = micCall; micCall = null; c.close(); } }
+
+// low-latency mic: raw 10 ms PCM packets over an unordered, no-retransmit DataChannel on the existing TV link.
+// Skips WebRTC's call codec and jitter buffer (much less delay, full-quality sound). The TV answers every 0.5 s;
+// no answer within 3 s (old TV browser, no AudioWorklet) = use the WebRTC call instead.
+var AC = window.AudioContext || window.webkitAudioContext, MIC_DC = 100, micCtx = null, pcm = null;
+function startMicLink() {
+  dropCall(); dropPcm();
+  var pc = conn && conn.peerConnection, link = { ok: false };
+  if (!micCtx || !micCtx.audioWorklet || !pc || !pc.createDataChannel) return startCall();
+  // one channel per TV link, kept open between songs: closing it would close the TV's end too
+  try { link.dc = conn.micDc = conn.micDc || pc.createDataChannel('mic', { negotiated: true, id: MIC_DC, ordered: false, maxRetransmits: 0 }); } catch (e) { return startCall(); }
+  pcm = link; link.dc.binaryType = 'arraybuffer';
+  var fallback = function () { if (pcm === link && !link.ok) { dropPcm(); if (conn && conn.open) conn.send({ t: 'micoff' }); startCall(); } };
+  link.timer = setTimeout(fallback, 4000);
+  // iPhone: if Safari won't run Web Audio in a 'record' session, the mic worklet stays silent: allow playback and retry
+  setTimeout(function () { if (pcm === link && !link.got && navigator.audioSession && navigator.audioSession.type === 'record') { audioSession('auto'); micCtx.resume(); } }, 1500);
+  sendVol(); sendFx(); $('#miclink').textContent = 'Connecting the mic…';
+  if (micCtx.state === 'suspended') micCtx.resume();
+  micCtx.mod = micCtx.mod || micCtx.audioWorklet.addModule('mic-worklet.js');
+  micCtx.mod.then(function () {
+    if (pcm !== link) return;
+    link.src = micCtx.createMediaStreamSource(micStream);
+    link.node = new AudioWorkletNode(micCtx, 'mic-capture', { outputChannelCount: [1] });
+    link.node.port.onmessage = function (e) {
+      link.got = true;
+      if (link.dc.readyState !== 'open' || link.dc.bufferedAmount > 4096) return; // Wi-Fi stalled: drop, never queue up delay
+      var seq = new Uint16Array(e.data, 0, 1)[0];
+      if (seq % 50 === 0) { link.seq = seq; link.at = performance.now(); }
+      link.dc.send(e.data);
+    };
+    link.src.connect(link.node); link.node.connect(micCtx.destination); // outputs silence; keeps the worklet running
+  }).catch(fallback);
+}
+function pcmPing(m) {
+  if (!pcm) return;
+  if (!pcm.ok) { pcm.ok = true; clearTimeout(pcm.timer); }
+  // half the round trip + the TV's buffer and speaker delay + our 10 ms packets
+  if (m.s === pcm.seq) $('#miclink').textContent = '✅ Low-latency mic · about ' + Math.round((performance.now() - pcm.at) / 2 + (+m.ms || 0) + 10) + ' ms delay';
+}
+function dropPcm() {
+  if (!pcm) return;
+  var l = pcm; pcm = null; clearTimeout(l.timer);
+  if (l.node) { l.node.port.onmessage = null; l.node.disconnect(); }
+  if (l.src) l.src.disconnect();
+}
+function closeCtx() { if (micCtx) { micCtx.close(); micCtx = null; } }
+function audioSession(t) { try { if (navigator.audioSession) navigator.audioSession.type = t; } catch (e) { /* older Safari */ } }
+// iOS suspends audio ('interrupted') for calls, Siri, the lock screen: pick up again on return or the next tap
+function wakeCtx() { if (micCtx && micCtx.state !== 'running' && micCtx.state !== 'closed') micCtx.resume(); }
+document.addEventListener('touchend', wakeCtx); document.addEventListener('click', wakeCtx);
+// tap to stop = stop sending; the mic itself stays open (see openMic) until the page goes away
+function releaseMic() {
+  stopMic();
+  if (micKeep) micKeep.getTracks().forEach(function (t) { t.onended = null; t.stop(); });
+  micKeep = null;
+}
+window.addEventListener('pagehide', releaseMic);
 function stopMic() {
-  dropCall();
-  if (micStream) micStream.getTracks().forEach(function (t) { t.onended = null; t.stop(); });
+  if (pcm && conn && conn.open) conn.send({ t: 'micoff' });
+  dropCall(); dropPcm(); closeCtx(); audioSession('auto');
   if (wake) { wake.release().catch(function () {}); wake = null; }
   micStream = null; $('#mic').textContent = '🎤 Use phone as mic'; $('#micbox').style.display = 'none';
 }
@@ -323,7 +395,7 @@ function stopMic() {
 function lockScreen() { if (navigator.wakeLock && micStream && !wake) navigator.wakeLock.request('screen').then(function (w) { wake = w; w.addEventListener('release', function () { if (wake === w) wake = null; }); }, function () {}); }
 document.addEventListener('visibilitychange', function () {
   if (document.visibilityState !== 'visible') return;
-  lockScreen();
+  lockScreen(); wakeCtx();
   // iOS/Android may have silently killed the link while the phone was locked or in another app
   var pc = conn && conn.peerConnection;
   if (conn && conn.open && pc && /failed|disconnected|closed/.test(pc.iceConnectionState)) { conn = null; dropCall(); }

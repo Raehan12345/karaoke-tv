@@ -160,8 +160,9 @@ function showStats() {
 
 // ---------- phone mic effects: Web Audio chain per mic (dry + echo + reverb); plain audio if unsupported ----------
 var AC = window.AudioContext || window.webkitAudioContext, actx = null, irBuf = null, micPrefs = Object.create(null);
-var FX = { none: [0, 0], echo: [0.45, 0], reverb: [0, 0.8], stadium: [0.35, 0.9] }; // [echo level, reverb level]
-function micChain(a, st) {
+// [echo level, reverb level, studio]: studio = gentle compressor + a touch of room (fills out thin phone mics, esp. iPhone)
+var FX = { none: [0, 0, 0], studio: [0, 0.15, 1], echo: [0.45, 0, 0], reverb: [0, 0.8, 0], stadium: [0.35, 0.9, 0] };
+function micChain(a, st) { // st: a WebRTC stream, or an audio node (low-latency mic player)
   unchain(a);
   if (!AC) return;
   try {
@@ -170,12 +171,15 @@ function micChain(a, st) {
       var len = Math.floor(actx.sampleRate * 2.5); irBuf = actx.createBuffer(2, len, actx.sampleRate);
       for (var ch = 0; ch < 2; ch++) { var d = irBuf.getChannelData(ch); for (var i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3); }
     }
-    var src = actx.createMediaStreamSource(st), out = actx.createGain(), echo = actx.createGain(), rev = actx.createGain();
+    var src = st.connect ? st : actx.createMediaStreamSource(st), out = actx.createGain(), echo = actx.createGain(), rev = actx.createGain();
     var delay = actx.createDelay(1), fb = actx.createGain(), conv = actx.createConvolver();
+    var dry = actx.createGain(), comp = actx.createDynamicsCompressor(), wet = actx.createGain();
     delay.delayTime.value = 0.28; fb.gain.value = 0.35; conv.buffer = irBuf;
-    src.connect(out); src.connect(delay); delay.connect(fb); fb.connect(delay); delay.connect(echo); echo.connect(out);
+    comp.threshold.value = -24; comp.knee.value = 12; comp.ratio.value = 3; comp.attack.value = 0.005; comp.release.value = 0.2;
+    // the compressor looks ahead a few ms, so the dry path bypasses it (None stays the fastest)
+    src.connect(dry); dry.connect(out); src.connect(comp); comp.connect(wet); wet.connect(out); src.connect(delay); delay.connect(fb); fb.connect(delay); delay.connect(echo); echo.connect(out);
     src.connect(conv); conv.connect(rev); rev.connect(out); out.connect(actx.destination);
-    a.fx = { src: src, out: out, echo: echo, rev: rev, delay: delay, fb: fb, conv: conv };
+    a.fx = { src: src, out: out, echo: echo, rev: rev, delay: delay, fb: fb, conv: conv, dry: dry, comp: comp, wet: wet };
     a.muted = true; // the element must keep "playing" the WebRTC stream for Chrome to feed it to Web Audio; sound comes from the chain
     if (actx.state === 'suspended') actx.resume();
     setTimeout(function () { if (actx.state !== 'running') toast('Press OK on the TV remote to switch on the phone mic'); }, 500); // TVs may block sound until a key press
@@ -186,7 +190,7 @@ function unchain(a) { if (a.fx) { for (var k in a.fx) { try { a.fx[k].disconnect
 function tvPause() {
   if (player && player.pauseVideo) player.pauseVideo();
   if (actx) actx.suspend();
-  for (var k in mics) if (mics[k] && mics[k].pause) mics[k].pause();
+  for (var k in mics) if (mics[k] && mics[k].pause) mics[k].pause(); // (the Android app silences the low-latency mics itself)
 }
 function tvResume() {
   if (actx) actx.resume();
@@ -197,10 +201,62 @@ function applyMic(id) {
   if (!a) return;
   var v = p.vol == null ? 1 : p.vol, f = FX[p.fx] || FX.none;
   // no effect: play straight from WebRTC (fastest path); Web Audio adds its own output buffer, so use it only for echo/reverb
-  var direct = !a.fx || f === FX.none;
+  var direct = !a.fx || (f === FX.none && !a.pcm);
   a.muted = !direct; a.volume = Math.min(v, 1);
-  if (a.fx) { a.fx.out.gain.value = direct ? 0 : v; a.fx.echo.gain.value = f[0]; a.fx.rev.gain.value = f[1]; }
+  if (a.fx) { a.fx.out.gain.value = direct ? 0 : v; a.fx.echo.gain.value = f[0]; a.fx.rev.gain.value = f[1]; a.fx.wet.gain.value = f[2]; a.fx.dry.gain.value = 1 - f[2]; }
+  // Android app, no effect: low-latency mic goes straight to the TV's audio output (skips Web Audio's buffering)
+  if (a.pcm) { var nat = f === FX.none && !!window.KaraokeAudio && !a.noNative; if (a.native && !nat) nativeStop(id); a.native = nat; a.vol = v; }
 }
+function dropMic(id) {
+  var a = mics[id]; if (!a) return;
+  unchain(a); a.srcObject = null;
+  if (a.node) a.node.port.onmessage = null;
+  if (a.native) nativeStop(id);
+  delete mics[id]; micUI();
+}
+
+// ---------- low-latency phone mic: 10 ms raw PCM packets over an unordered, no-retransmit DataChannel on the phone's
+// existing link, into an AudioWorklet jitter buffer (~20-50 ms). Skips WebRTC's call-audio codec and jitter buffer.
+// Phones fall back to the WebRTC call above when this can't start (old TV browser, no AudioWorklet). ----------
+var MIC_DC = 100, workletP = null;
+function loadWorklet() {
+  if (workletP === null) {
+    workletP = false;
+    try { if (AC && window.AudioWorkletNode) { actx = actx || new AC({ latencyHint: 'interactive' }); workletP = actx.audioWorklet.addModule('mic-worklet.js'); workletP.then(null, function () { workletP = false; }); } } catch (e) { workletP = false; }
+  }
+  return workletP;
+}
+function pcmChannel(c) {
+  try {
+    if (!c.peerConnection || !loadWorklet()) return;
+    var dc = c.peerConnection.createDataChannel('mic', { negotiated: true, id: MIC_DC, ordered: false, maxRetransmits: 0 });
+    dc.binaryType = 'arraybuffer';
+    dc.onmessage = function (e) { pcmIn(c, e.data); };
+    dc.onclose = function () { if (c.open) setTimeout(function () { if (c.open) pcmChannel(c); }, 100); }; // phone reset it: be ready for the next one
+  } catch (e) { /* phone uses the WebRTC call instead */ }
+}
+function pcmIn(c, ab) {
+  if (!workletP || !ab || !(ab.byteLength > 4) || ab.byteLength & 1) return;
+  var id = c.peer, a = mics[id], h = new Uint16Array(ab, 0, 2);
+  if (!a || !a.pcm) {
+    if (a) dropMic(id); // was on the WebRTC call before
+    a = mics[id] = { pcm: true };
+    workletP.then(function () {
+      if (mics[id] !== a) return;
+      try { a.node = new AudioWorkletNode(actx, 'mic-player', { numberOfInputs: 0, outputChannelCount: [1] }); } catch (e) { return; }
+      a.node.port.onmessage = function (e) { a.stat = e.data; };
+      micChain(a, a.node); applyMic(id); micUI();
+    });
+  }
+  if (!a.node) return; // player still loading
+  // every 50th packet (0.5 s): tell the phone it works and how much delay the TV adds, so it can show the total
+  if (h[0] % 50 === 0 && c.open) c.send({ t: 'micping', s: h[0], ms: Math.round((a.native ? 25 : a.stat ? a.stat.ms : 0) + ((actx.baseLatency || 0) + (actx.outputLatency || 0)) * 1000) });
+  if (a.native) {
+    try { KaraokeAudio.write(id, h[1] * 10, a.vol, btoa(String.fromCharCode.apply(null, new Uint8Array(ab, 4)))); return; } catch (e) { a.native = false; a.noNative = true; }
+  }
+  a.node.port.postMessage(ab, [ab]);
+}
+function nativeStop(id) { try { KaraokeAudio.stop(id); } catch (e) { /* app without it */ } }
 
 var EMOJI = { clap: '\uD83D\uDC4F', heart: '\u2764\uFE0F', fire: '\uD83D\uDD25', party: '\uD83C\uDF89' };
 function react(k) {
@@ -568,6 +624,7 @@ function startPeer() {
   peer.on('call', function (call) {
     call.answer(undefined, { sdpTransform: musicSdp });
     call.on('stream', function (st) {
+      if (mics[call.peer] && mics[call.peer].pcm) dropMic(call.peer); // phone fell back from the low-latency mic
       var a = mics[call.peer] || (mics[call.peer] = new Audio());
       a.srcObject = st; a.call = call;
       lowLatency(call.peerConnection);
@@ -576,18 +633,19 @@ function startPeer() {
       micUI();
     });
     // only if not already replaced by a newer call from the same phone
-    call.on('close', function () { if (mics[call.peer] && mics[call.peer].call === call) { unchain(mics[call.peer]); mics[call.peer].srcObject = null; delete mics[call.peer]; } micUI(); });
+    call.on('close', function () { if (mics[call.peer] && mics[call.peer].call === call) dropMic(call.peer); micUI(); });
   });
   peer.on('connection', function (c) {
     conns.push(c);
-    c.on('open', function () { render(); if (window.Games && Games.joined) safe(function () { Games.joined(c); }); });
-    c.on('close', function () { conns = conns.filter(function (x) { return x !== c; }); });
+    c.on('open', function () { pcmChannel(c); render(); if (window.Games && Games.joined) safe(function () { Games.joined(c); }); });
+    c.on('close', function () { conns = conns.filter(function (x) { return x !== c; }); if (mics[c.peer] && mics[c.peer].pcm) dropMic(c.peer); });
     c.on('data', function (m) {
       if (!m || typeof m !== 'object') return;
       if (window.Games && safe(function () { return Games.message(c, m); })) return;
       if (m.t === 'add' && m.song && /^[\w-]{11}$/.test(m.song.id)) add({ id: m.song.id, title: String(m.song.title).slice(0, 150), singer: String(m.song.singer || '').slice(0, 40) });
       if (m.t === 'skip' && now) { next(); if (m.name) toast('Skipped by ' + String(m.name).slice(0, 40)); }
       if (m.t === 'micvol') { (micPrefs[c.peer] = micPrefs[c.peer] || {}).vol = Math.max(0, Math.min(1, +m.v || 0)); applyMic(c.peer); }
+      if (m.t === 'micoff' && mics[c.peer] && mics[c.peer].pcm) dropMic(c.peer);
       if (m.t === 'micfx' && FX.hasOwnProperty(m.fx)) { (micPrefs[c.peer] = micPrefs[c.peer] || {}).fx = m.fx; applyMic(c.peer); }
       if (m.t === 'react' && EMOJI.hasOwnProperty(m.k)) react(m.k);
       if (m.t === 'pause') playPause();

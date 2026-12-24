@@ -16,7 +16,7 @@ function Conn() { var c = this; c.open = false; c.sent = []; setTimeout(function
 Conn.prototype = new Emitter(); Conn.prototype.send = function (m) { this.sent.push(JSON.parse(JSON.stringify(m))); };
 function Peer(id) { var p = this; __peers.push(p); setTimeout(function () { p.emit('open', id || 'phone'); }, 5); }
 Peer.prototype = new Emitter(); Peer.prototype.destroy = function () {}; Peer.prototype.reconnect = function () {};
-Peer.prototype.call = function (id, st) { var c = new Conn(); c.stream = st; c.close = function () { this.emit('close'); }; window.__call = c; return c; };
+Peer.prototype.call = function (id, st) { var c = new Conn(); c.stream = st; c.close = function () { this.closed = true; this.emit('close'); }; window.__call = c; return c; };
 Peer.prototype.connect = function (id) { window.__connectedTo = id; return (window.__phoneConn = new Conn()); };
 window.Conn = Conn;`;
 const FAKE_YT = `
@@ -44,7 +44,7 @@ function serve() {
     const srv = http.createServer((req, rsp) => {
       const f = path.join(ROOT, decodeURIComponent(req.url.split(/[?#]/)[0]));
       if (!f.startsWith(ROOT) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { rsp.writeHead(404); return rsp.end(); }
-      rsp.writeHead(200, { 'content-type': f.endsWith('.html') ? 'text/html; charset=utf-8' : 'application/octet-stream' }); rsp.end(fs.readFileSync(f));
+      rsp.writeHead(200, { 'content-type': f.endsWith('.html') ? 'text/html; charset=utf-8' : f.endsWith('.js') ? 'text/javascript' : 'application/octet-stream' }); rsp.end(fs.readFileSync(f));
     }).listen(0, () => res(srv));
   });
 }
@@ -315,7 +315,12 @@ const keys = async (p, ...ks) => { for (const k of ks) await p.keyboard.press(k)
   ok(await ev(r, () => __call.stream.getAudioTracks().length === 1 && __connectedTo === 'karaoke-tv-ab12cd' && /live/.test(document.querySelector('#mic').textContent)), 'phone mic streams the microphone to the TV');
   ok(await ev(r, () => __phoneConn.sent.some((m) => m.t === 'micvol' && m.v === 0.8)), 'mic volume is sent when the mic starts');
   await r.click('#mic');
-  ok(await ev(r, () => __call.stream.getAudioTracks()[0].readyState === 'ended' && /Use phone as mic/.test(document.querySelector('#mic').textContent)), 'tapping again stops the mic and releases it');
+  ok(await ev(r, () => __call.closed && __call.stream.getAudioTracks()[0].readyState === 'live' && /Use phone as mic/.test(document.querySelector('#mic').textContent)), 'tapping again stops sending but keeps the mic open (iPhones process fresh captures like a call)');
+  await ev(r, () => { window.__first = __call.stream; }); await r.click('#mic'); await r.waitForFunction(() => __call.stream !== undefined && !__call.closed);
+  ok(await ev(r, () => __call.stream === __first && /live/.test(document.querySelector('#mic').textContent)), 'starting again reuses the open mic');
+  ok(await ev(r, () => __phoneConn.sent.some((m) => m.t === 'micfx' && m.fx === 'studio')), 'new phones default to the Studio effect');
+  await ev(r, () => dispatchEvent(new Event('pagehide')));
+  ok(await ev(r, () => __first.getAudioTracks()[0].readyState === 'ended' && /Use phone as mic/.test(document.querySelector('#mic').textContent)), 'leaving the page releases the mic');
   if (shots) await r.screenshot({ path: `${shots}/phone.png` });
   const r2 = await newPage(browser, base, { width: 390, height: 844, catalog: true });
   await r2.addInitScript(() => localStorage.tvId = 'karaoke-tv-ab12cd'); await r2.goto(base + '/remote.html'); await r2.waitForTimeout(50);

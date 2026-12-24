@@ -280,7 +280,7 @@ const lastGame = (p, who, g) => ev(p, ([who, g]) => window[who].sent.filter((m) 
   ok((await r.textContent('#status')) === 'No microphone found on this phone', 'phone without a mic gets a clear message');
   await ev(r, () => { navigator.mediaDevices.getUserMedia = __gum; });
   await r.click('#mic'); await r.waitForFunction(() => window.__call);
-  ok(await ev(r, () => __phoneConn.sent.some((m) => m.t === 'micfx' && m.fx === 'none') && document.querySelector('#micfx [data-fx="none"]').className === 'on'), 'mic effect is sent when the mic starts (None by default)');
+  ok(await ev(r, () => __phoneConn.sent.some((m) => m.t === 'micfx' && m.fx === 'studio') && document.querySelector('#micfx [data-fx="studio"]').className === 'on'), 'mic effect is sent when the mic starts (Studio by default)');
   await r.click('#micfx [data-fx="echo"]');
   ok(await ev(r, () => __phoneConn.sent.some((m) => m.t === 'micfx' && m.fx === 'echo') && document.querySelector('#micfx .on').textContent === 'Echo' && localStorage.micfx === 'echo'), 'Echo button sends micfx, highlights and is remembered');
   await r.reload(); await r.waitForTimeout(50);

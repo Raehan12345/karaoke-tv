@@ -18,6 +18,7 @@ Nothing is paid. GitHub hosts and builds it, YouTube plays the videos, PeerJS li
 |---|---|
 | `index.html` | The TV app |
 | `remote.html` | The phone remote and phone mic |
+| `mic-worklet.js` | Low-latency phone mic audio (phone capture + TV jitter buffer) |
 | `games.js` | Party games (Guess the Song, Song Roulette) |
 | `t2s.js` | Traditional to Simplified Chinese table for search |
 | `build_catalog.py` | Builds `catalog.json`, the song list (run by GitHub, weekly) |
@@ -48,9 +49,9 @@ Replace OWNER with your GitHub username.
 ## Using it
 - **TV remote:** arrows move, OK picks. In a song: OK = pause, Right = skip, Back = browse while it plays (press Back twice quickly to exit the app). During "Next up": OK starts right away, Back puts the song on hold. In "Up next", press OK twice to remove a song.
 - **Phone:** scan the QR code, or open `https://OWNER.github.io/karaoke-tv/remote.html` and type the code shown on the TV. Then type your name and pick songs.
-- **Phone mic:** tap **Use phone as mic** and allow the microphone. Hold the phone close to your mouth. If it squeals, lower the TV volume or move away from the TV. There's a small delay (about 0.1–0.2 s), so it's best on the same Wi-Fi as the TV.
+- **Phone mic:** tap **Use phone as mic** and allow the microphone. Hold the phone close to your mouth. If it squeals, lower the TV volume or move away from the TV. The phone sends raw audio straight to the TV (no phone-call codec), typically well under 0.1 s on the same Wi-Fi; the phone shows the measured delay. If the TV's browser is too old it switches to "Compatibility mode" (a WebRTC call, more delay). iPhone: if Control Center shows Mic Mode, pick Wide Spectrum or Standard. Turn on the TV's Game mode and use the TV speakers (Bluetooth adds delay).
 
-- **Mic effects:** on the phone, pick None, Echo, Reverb or Stadium.
+- **Mic effects:** on the phone, pick None (fastest), Studio (default: light compression + a little room), Echo, Reverb or Stadium.
 - **Party games:** pick **Party games** at the end of the genre row on the TV (or on a phone).
   - **Guess the Song:** 5 rounds. A hidden clip plays and everyone answers on their phone. Faster correct answers score more.
   - **Song Roulette:** picks a random singer and a popular song, then queues it.
@@ -72,4 +73,4 @@ Edit `CHANNELS` in `build_catalog.py`, adding a YouTube channel id (the `UC...` 
 - If updating the TV app says **App not installed**, uninstall Karaoke first, then install again. (Rarely needed: the app loads the website, so most updates need no reinstall.)
 - GitHub pauses weekly jobs after 60 days with no activity in the repo. If the song list stops updating, open **Actions** and turn it back on.
 - Some videos can't play outside YouTube. The app skips them automatically.
-- Tests: `node tests/tv-test.js` runs the virtual TV and phone. `python3 build_catalog.py --selftest` tests the song-title parser.
+- Tests: `node tests/tv-test.js` runs the virtual TV and phone; `node tests/mic-test.js` streams a test tone from a phone page to a TV page. `python3 build_catalog.py --selftest` tests the song-title parser.
