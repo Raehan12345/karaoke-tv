@@ -25,7 +25,7 @@ window.YT = { Player: function (el, o) {
   p.loadVideoById = function (id) { p.loaded.push(id); p.state = 1; };
   p.stopVideo = function () { p.state = 5; }; p.pauseVideo = function () { p.state = 2; }; p.playVideo = function () { p.state = 1; };
   p.getPlayerState = function () { return p.state; };
-  p.end = function () { o.events.onStateChange({ data: 0 }); }; p.fail = function () { o.events.onError({ data: 150 }); };
+  p.end = function () { o.events.onStateChange({ data: 0 }); }; p.fail = function (code) { o.events.onError({ data: code || 100 }); };
   setTimeout(function () { o.events.onReady(); }, 0);
 } };
 setTimeout(function () { onYouTubeIframeAPIReady(); }, 0);`;
@@ -117,7 +117,7 @@ const keys = async (p, ...ks) => { for (const k of ks) await p.keyboard.press(k)
     await ev(p, () => __yt.end());
     ok(await ev(p, () => now.song === 'Song 1-1' && document.querySelector('#splash').className === 'on'), 'song end -> next singer countdown');
     await keys(p, 'Enter'); await ev(p, () => __yt.fail());
-    ok(await ev(p, () => now.song === 'Song 1-2'), 'unplayable video is skipped automatically');
+    ok(await ev(p, () => now.song === 'Song 1-2'), 'unplayable (removed) video is skipped automatically');
     await keys(p, 'Enter'); await ev(p, () => __yt.end());
     ok(await ev(p, () => now === null && document.querySelector('#player').className === ''), 'queue empty -> back to browsing');
 
@@ -184,9 +184,16 @@ const keys = async (p, ...ks) => { for (const k of ks) await p.keyboard.press(k)
     ok(await ev(p, () => document.querySelector('#player').className === 'on mini' && document.querySelector('aside').style.paddingBottom === '15vw'), 'mini player keeps the Up next list clear');
     ok(await ev(p, () => tvBack() === true && /Back again to exit/.test(document.querySelector('#toast').textContent)), 'Back while a song plays only warns, does not exit');
     ok(await ev(p, () => tvBack() === false), 'a second Back within 3 s really exits');
+    // owner blocks embedding (150): same singer gets another upload of the same song instead of a skip
+    await ev(p, () => { while (now) next(); held = false; add({ id: 'blockedVid1', artist: 'Ed Sheeran', song: 'Perfect', title: 'Ed Sheeran \u2013 Perfect', singer: 'Mei' }); document.querySelector('#splash').className = ''; __yt.fail(150); });
+    await p.waitForFunction(() => now && now.alt, null, { timeout: 10000 }).catch(() => {});
+    ok(await ev(p, () => now && now.alt && now.id !== 'blockedVid1' && now.singer === 'Mei' && blocked.blockedVid1 === 1), 'blocked video (150): plays another version for the same singer and remembers the blocked one');
+    ok(await ev(p, () => { showResults([{ id: 'blockedVid1', artist: 'A', song: 'B', title: 'A - B' }, { id: 'okokokokok1', artist: 'C', song: 'D', title: 'C - D' }]); return true; }));
+    await p.waitForTimeout(300);
+    ok(await ev(p, () => { const c = document.querySelectorAll('#results .card'); return c[0].style.display === 'none' && c[1].style.display !== 'none'; }), 'browse views hide songs whose owner blocks TV playback');
     await ev(p, () => { while (now) next(); fails = 0; ['fff00000001', 'fff00000002', 'fff00000003', 'fff00000004'].forEach((id) => add({ id, title: id })); });
-    for (let i = 0; i < 3; i++) { await ev(p, () => { document.querySelector('#splash').className = ''; __yt.fail(); }); }
-    ok(await ev(p, () => now === null && queue.length === 2 && /won.t play on this TV.*code 150/.test(document.querySelector('#toast').textContent)), '3 failed videos in a row: stop with the error code, keep the rest of the queue');
+    for (let i = 0; i < 3; i++) { await ev(p, () => { document.querySelector('#splash').className = ''; __yt.fail(5); }); }
+    ok(await ev(p, () => now === null && queue.length === 2 && /won.t play on this TV.*code 5/.test(document.querySelector('#toast').textContent)), '3 failed videos in a row: stop with the error code, keep the rest of the queue');
     await ev(p, () => { queue.length = 0; held = false; render(); });
     await ev(p, () => tvPause());
     ok(await ev(p, () => __yt.state === 2), 'leaving the Android app (Home) pauses the song');

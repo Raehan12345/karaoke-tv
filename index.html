@@ -303,9 +303,16 @@ function search(q) {
 }
 // YouTube's oEmbed answers 401 when the owner blocks playback outside youtube.com (all of Sing King): such songs could
 // only fail with error 150 and be skipped, so don't offer them. oEmbed unreachable: keep the song.
+// videos whose owner blocks playing outside YouTube (error 150); remembered so each is checked once
+var blocked = Object.create(null), okVid = Object.create(null);
+(stored('blocked') || '').split(',').forEach(function (id) { if (id) blocked[id] = 1; });
+function markBlocked(id) { blocked[id] = 1; store('blocked', Object.keys(blocked).slice(-2000).join(',')); }
 function embeddable(list) {
   return Promise.all(list.map(function (s) {
-    return fetch('https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D' + s.id).then(function (r) { return r.status === 401 ? null : s; }, function () { return s; });
+    if (blocked[s.id]) return null;
+    if (okVid[s.id]) return s;
+    return fetch('https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D' + s.id)
+      .then(function (r) { if (r.status === 401) { markBlocked(s.id); return null; } if (r.ok) okVid[s.id] = 1; return s; }, function () { return s; });
   })).then(function (l) { return l.filter(Boolean); });
 }
 function onlineSearch(q) {
@@ -400,8 +407,22 @@ function peek() { $('#bar').style.opacity = 1; clearTimeout(barT); barT = setTim
 var fails = 0, WHY = { 2: 'bad link', 5: 'this TV can’t play the video format', 100: 'video removed', 101: 'owner blocks TV play', 150: 'owner blocks TV play', 152: 'YouTube blocked this player', 153: 'YouTube blocked this player' };
 function vidFail(code) { // say why (the code tells us what to fix); 3 in a row = something is wrong with this TV, not the songs: stop, don't eat the queue
   var why = (WHY[code] || 'error') + ' (code ' + code + ')';
+  if ((code === 150 || code === 101) && now && !now.alt) return altVersion(now, why); // owner blocks it: try another upload of the same song
   if (++fails >= 3) { fails = 0; hold(); toast('Videos won’t play on this TV: ' + why + '. Queue kept — tell the app maker this code.'); return; }
   toast('Can’t play this one: ' + why + ' — skipping'); next();
+}
+function altVersion(song, why) {
+  markBlocked(song.id);
+  toast('That version is blocked \u2014 finding another one\u2026');
+  var q = song.artist ? song.artist + ' ' + song.song : song.title.replace(/\(.*?\)|\[.*?\]|karaoke.*$/ig, '');
+  onlineSearch(q).then(embeddable).then(function (r) {
+    if (now !== song) return; // skipped meanwhile
+    r = r.filter(function (x) { return x.id !== song.id; });
+    if (!r.length) throw 0;
+    song.alt = true; song.id = r[0].id; // same singer, same queue spot
+    toast('Playing another version'); render();
+    if (player && player.loadVideoById) player.loadVideoById(song.id);
+  }).catch(function () { if (now === song) { song.alt = true; vidFail(150); } });
 }
 function onYouTubeIframeAPIReady() {
   player = new YT.Player('yt', {
@@ -463,6 +484,22 @@ function showResults(list) {
       (s.artist ? '<b>' + esc(s.song) + '</b><span class="muted">' + esc(s.artist) + '</span>' : esc(s.title)) + '</div></button>';
   }).join('') : '<p class="muted">No songs here yet.</p>';
   $('#results').onclick = function (e) { var b = e.target.closest('[data-i]'); if (b) add(list[b.dataset.i]); };
+  // browse views (artist, genre, favourites) aren't pre-checked like search: hide blocked songs as the checks come back
+  var seq = searchSeq, songs = list.filter(function (x) { return x && x.id; }).slice(0, 120);
+  if (songs.length) embeddable(songs).then(function (ok) {
+    if (seq !== searchSeq) return;
+    var good = Object.create(null);
+    ok.forEach(function (x) { good[x.id] = 1; });
+    var cards = document.querySelectorAll('#results .card');
+    for (var i = 0; i < cards.length; i++) {
+      var x = list[cards[i].getAttribute('data-i')];
+      if (x && x.id && blocked[x.id] && !good[x.id] && cards[i].style.display !== 'none') {
+        var was = document.activeElement === cards[i];
+        cards[i].style.display = 'none';
+        if (was) { var n = cards[i].nextElementSibling; while (n && n.style.display === 'none') n = n.nextElementSibling; if (n) n.focus(); else focusFirst(); }
+      }
+    }
+  });
 }
 var searchSeq = 0, lastQ = '';
 function setView(fn, heading) { searchSeq++; view = fn; $('#heading').textContent = heading + (lang ? ' \u00b7 ' + lang : ''); fn(); }
