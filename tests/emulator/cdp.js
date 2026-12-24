@@ -120,6 +120,7 @@ async function variantUA(name, ua, results) {
   // the fix: search results are checked with YouTube's oEmbed (CORS) so owner-blocked songs (Sing King: MTabotfLZh0) never reach the queue
   log('embeddable() check', await ev("typeof embeddable==='function'?embeddable([{id:'MTabotfLZh0'},{id:'S9jEfJfzpx8'},{id:'M7lc1UVf-VE'}]).then(function(l){return l.map(function(s){return s.id}).join(',')}):'no embeddable() on page yet'"));
   log('search() check', await ev("search('perfect ed sheeran').then(function(l){return l.slice(0,8).map(function(s){return s.id+' '+s.title}).join(' | ')},function(e){return 'ERR '+e.message})"));
+  log('home screen songs', await ev("[].map.call(document.querySelectorAll('#results .card'),function(b){return b.textContent.slice(0,50)}).join(' | ')||document.querySelector('#results').textContent"));
   const results = [];
   for (const v of VIDS) results.push(`app ${v}: ${await play(v, 'app')}`);
 

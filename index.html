@@ -667,7 +667,8 @@ function startPeer() {
   document.head.appendChild(s);
 })();
 loadPeer(startPeer); render(); $('#q').focus();
-catalogReady.then(function () { if (cat) setView(showArtists, 'Popular artists'); else doSearch('top karaoke hits'); buildChips(); });
+// no catalog yet: most "top karaoke" uploads block embedding (error 150); Stingray's don't
+catalogReady.then(function () { if (cat) setView(showArtists, 'Popular artists'); else doSearch('karaoke hits stingray'); buildChips(); });
 </script>
 <script src="games.js"></script>
 </body>
