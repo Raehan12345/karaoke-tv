@@ -50,7 +50,7 @@
       if (player && player.stopVideo) player.stopVideo();
       $('#player').className = '';
       sendAll({ t: 'game', g: 'end' });
-      if (queue.length && !now) next(); // songs phones queued during the game
+      if (queue.length && !now && !held) next(); // songs phones queued during the game
     }
     if (prevFocus && prevFocus.focus) prevFocus.focus();
     prevFocus = null;
@@ -173,7 +173,7 @@
     G.spinning = false;
     if (!s) return drawRoulette(name, 'Your turn \u2014 pick any song!', 'OK spin again \u00b7 Back close');
     var idle = !now;
-    add({ id: s.id, title: s.title, artist: s.artist, song: s.song, lang: s.lang, singer: name });
+    if (!add({ id: s.id, title: s.title, artist: s.artist, song: s.song, lang: s.lang, singer: name })) return drawRoulette(name, s.title + ' is already queued', 'OK spin again \u00b7 Back close');
     toast(name + ' sings ' + s.title + '!');
     drawRoulette(name, s.title, 'Added to the queue \u00b7 OK spin again \u00b7 Back close');
     if (idle) later(close, 2500); // their song is starting now: let them see the "Next up" screen
@@ -202,7 +202,7 @@
     if (G && G.type === 'guess') { // the game owns the player: songs wait in the queue, skip is ignored
       if (m.t === 'skip') return true;
       if (m.t === 'add') {
-        if (m.song && /^[\w-]{11}$/.test(m.song.id)) { queue.push({ id: m.song.id, title: String(m.song.title).slice(0, 150), singer: String(m.song.singer || '').slice(0, 40) }); render(); toast('Queued \u2014 plays after the game'); }
+        if (m.song && /^[\w-]{11}$/.test(m.song.id)) { if (add({ id: m.song.id, title: String(m.song.title).slice(0, 150), singer: String(m.song.singer || '').slice(0, 40) }, true)) toast('Queued \u2014 plays after the game'); }
         return true;
       }
     }

@@ -62,7 +62,7 @@ def split(title):
     t = re.sub(r'(?i)\bwith lyrics( on screen)?\b.*$', '', t)      # "... with Lyrics On Screen" (Zoom)
     t = re.sub(r'(?i)\b(1080p|720p|4k|60 ?fps|hd)\b', ' ', t)      # "1080p HD"
     t = re.sub(r'(?i)\bnada\s+(pria|wanita|cowok|cewek|rendah|tinggi)\b', ' ', t)  # Indonesian male/female key
-    if re.search('[%s\u3040-\u30ff]' % HAN, t):                 # "You and Me and Time/松田聖子"
+    if re.search('[%s\u3040-\u30ff]' % HAN, t) and not re.search(r'\s[-–—]\s|[%s]-[%s]' % (HAN, HAN), t):  # "You and Me and Time/松田聖子"; not duets "周杰倫/費玉清 - 千里之外"
         t = re.sub(r'\s*/\s*', ' / ', t)
     # not \b: 原 in "KTV原版" is a word character too
     t = re.sub(r'(?i)(?<![a-z])(karaoke|instrumental|ktv)(?![a-z]).*$', '', t)  # "... - Karaoke Version from Zoom Karaoke"
@@ -255,6 +255,9 @@ def selftest():
         ('陳思安 - 傷心尾班車【KTV導唱字幕】1080p HD', ('陳思安', '傷心尾班車')),
         ('[TJ노래방] 수채화(Band Ver.) - 강다니엘 / TJ Karaoke', ('수채화', '강다니엘')),
         ('AC/DC - Back In Black (Karaoke Version)', ('AC/DC', 'Back In Black')),
+        ('周杰倫/費玉清 - 千里之外【KTV】', ('周杰倫/費玉清', '千里之外')),
+        ('張學友/鄺美雲-我的心只有你沒有他', ('張學友/鄺美雲', '我的心只有你沒有他')),
+        ('AC/DC - 背叛', ('AC/DC', '背叛')),
     ]
     for title, want in cases:
         got = split(title)

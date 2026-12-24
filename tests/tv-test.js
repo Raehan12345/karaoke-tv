@@ -172,6 +172,10 @@ const keys = async (p, ...ks) => { for (const k of ks) await p.keyboard.press(k)
     ok(await ev(p, () => document.querySelector('#splash').className === 'on'), 'countdown is showing');
     await keys(p, 'Escape');
     ok(await ev(p, () => now === null && queue[0].id === 'dupdupdup01' && document.querySelector('#splash').className === '' && document.querySelector('#nowBtn').textContent.includes('Start next song')), 'Back during the countdown puts the song on hold, first in line');
+    await ev(p, () => __c.emit('data', { t: 'add', song: { id: 'heldheld001', title: 'Held' } }));
+    await ev(p, () => __c.emit('data', { t: 'skip', name: 'Mei' }));
+    ok(await ev(p, () => now === null && queue.length === 2 && document.querySelector('#splash').className === ''), 'on hold: a phone adding or skipping does not restart the queue');
+    await ev(p, () => queue.pop());
     await ev(p, () => document.querySelector('#nowBtn').click());
     ok(await ev(p, () => now && now.id === 'dupdupdup01' && document.querySelector('#splash').className === 'on'), '"Start next song" resumes the queue');
     await keys(p, 'Enter'); await keys(p, 'Escape');

@@ -170,12 +170,13 @@ function micChain(a, st) {
     delay.delayTime.value = 0.28; fb.gain.value = 0.35; conv.buffer = irBuf;
     src.connect(out); src.connect(delay); delay.connect(fb); fb.connect(delay); delay.connect(echo); echo.connect(out);
     src.connect(conv); conv.connect(rev); rev.connect(out); out.connect(actx.destination);
-    a.fx = { src: src, out: out, echo: echo, rev: rev };
+    a.fx = { src: src, out: out, echo: echo, rev: rev, delay: delay, fb: fb, conv: conv };
     a.muted = true; // the element must keep "playing" the WebRTC stream for Chrome to feed it to Web Audio; sound comes from the chain
     if (actx.state === 'suspended') actx.resume();
+    setTimeout(function () { if (actx.state !== 'running') toast('Press OK on the TV remote to switch on the phone mic'); }, 500); // TVs may block sound until a key press
   } catch (e) { unchain(a); }
 }
-function unchain(a) { if (a.fx) { try { a.fx.src.disconnect(); a.fx.out.disconnect(); } catch (e) { /* gone */ } } a.fx = null; a.muted = false; }
+function unchain(a) { if (a.fx) { for (var k in a.fx) { try { a.fx[k].disconnect(); } catch (e) { /* gone */ } } } a.fx = null; a.muted = false; }
 function applyMic(id) {
   var a = mics[id], p = micPrefs[id] || {};
   if (!a) return;
@@ -257,8 +258,8 @@ function onlineSearch(q) {
 }
 
 // ---------- queue + player ----------
-function add(song) {
-  if ((now && now.id === song.id) || queue.some(function (x) { return x.id === song.id; })) { toast('Already in the queue: ' + song.title); return; }
+function add(song, wait) { // wait: queue only, don't start (during a game); returns false for a duplicate
+  if ((now && now.id === song.id) || queue.some(function (x) { return x.id === song.id; })) { toast('Already in the queue: ' + song.title); return false; }
   var pos = queue.length;
   if (song.singer) { // fair rotation: your 2nd song goes after everyone else's 1st, and so on
     var cnt = Object.create(null), base = now && now.singer;
@@ -270,10 +271,12 @@ function add(song) {
   }
   queue.splice(pos, 0, song);
   toast('Added: ' + song.title);
-  if (!now) next(); else render();
+  if (!now && !held && !wait) next(); else render();
+  return true;
 }
 var countT;
 function next() {
+  held = false;
   now = queue.shift() || null;
   clearInterval(countT);
   if (player && player.stopVideo) player.stopVideo();
@@ -328,6 +331,7 @@ function playPause() { if (player && player.getPlayerState) player.getPlayerStat
 // called by the Android app on Back, and by the TV browser's back key. true = handled.
 var backAt = 0;
 function tvBack() {
+  if (window.Games && safe(function () { return Games.key(27); })) return true; // Android Back must reach an open game first
   var p = $('#player');
   if ($('#splash').className) { hold(); return true; }
   if (p.className === 'on') { p.className = 'on mini'; focusFirst(); render(); return true; }
@@ -338,7 +342,9 @@ function tvBack() {
   return false;
 }
 // Back during "Next up": put the song back at the front and wait; "Start next song" resumes
+var held = false; // on hold: new songs and game endings must not restart the queue
 function hold() {
+  held = true;
   clearInterval(countT);
   $('#splash').className = ''; $('#player').className = '';
   if (now) queue.unshift(now);
@@ -544,7 +550,7 @@ function startPeer() {
       if (!m || typeof m !== 'object') return;
       if (window.Games && safe(function () { return Games.message(c, m); })) return;
       if (m.t === 'add' && m.song && /^[\w-]{11}$/.test(m.song.id)) add({ id: m.song.id, title: String(m.song.title).slice(0, 150), singer: String(m.song.singer || '').slice(0, 40) });
-      if (m.t === 'skip') { next(); if (m.name) toast('Skipped by ' + String(m.name).slice(0, 40)); }
+      if (m.t === 'skip' && now) { next(); if (m.name) toast('Skipped by ' + String(m.name).slice(0, 40)); }
       if (m.t === 'micvol') { (micPrefs[c.peer] = micPrefs[c.peer] || {}).vol = Math.max(0, Math.min(1, +m.v || 0)); applyMic(c.peer); }
       if (m.t === 'micfx' && FX.hasOwnProperty(m.fx)) { (micPrefs[c.peer] = micPrefs[c.peer] || {}).fx = m.fx; applyMic(c.peer); }
       if (m.t === 'react' && EMOJI.hasOwnProperty(m.k)) react(m.k);

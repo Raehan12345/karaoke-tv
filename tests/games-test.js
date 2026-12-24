@@ -139,6 +139,8 @@ const lastGame = (p, who, g) => ev(p, ([who, g]) => window[who].sent.filter((m) 
 
   // TV-only: no phones, answer with arrows + OK; time-out reveal
   await ev(p, () => { __a.open = false; __b.open = false; });
+  await ev(p, () => Games.menu());
+  ok(await ev(p, () => tvBack() === true && !Games.active() && !document.querySelector('#gm.on, #gm[style*="block"]')), 'Android Back (tvBack) closes the games menu instead of exiting the app');
   await ev(p, () => Games.menu()); await keys(p, 'Enter');
   ok((await gm(p)).includes('Scan the QR to play on your phone'), 'no phones: TV says scan the QR');
   await keys(p, 'ArrowRight', 'ArrowDown');
