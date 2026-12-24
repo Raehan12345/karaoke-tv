@@ -18,19 +18,30 @@
   .item span { flex: 1; font-size: .9rem; }
   .muted { color: #8a84b0; font-size: .9rem; }
   details { margin-top: 2rem; }
+  #reacts button { flex: 1; font-size: 1.8rem; padding: .5rem; }
+  .chips { display: flex; overflow-x: auto; gap: .4rem; padding: .4rem 0 .8rem; }
+  .chips button { flex: none; padding: .5rem .9rem; border-radius: 2rem; font-size: .9rem; }
 </style>
 </head>
 <body>
 <h1>🎤 Karaoke Remote</h1>
 <div id="status" class="muted">Connecting to TV…</div>
+<form class="row" id="cform" style="display:none"><input id="code" placeholder="Code shown on the TV" autocapitalize="off" autocomplete="off"><button>Connect</button></form>
 
 <div class="row"><button class="big" id="pause">⏯ Pause</button><button class="big" id="skip">⏭ Skip</button></div>
+<div class="row"><button class="big" id="mic" style="background:#18e0ff">🎤 Use phone as mic</button></div>
+<div id="micbox" style="display:none">
+  <label class="muted">Mic volume on TV <input type="range" id="micvol" min="0" max="100" value="80" style="width:100%"></label>
+  <p class="muted">Hold the phone like a mic, close to your mouth. If it squeals, turn the TV volume down or step away from the TV. Keep this page open while singing.</p>
+</div>
+<div class="row" id="reacts"><button data-r="clap">👏</button><button data-r="heart">❤️</button><button data-r="fire">🔥</button><button data-r="party">🎉</button></div>
 
 <h2>Your name</h2>
 <div class="row"><input id="name" placeholder="Shown on the TV when it's your turn"></div>
 
 <h2>Search</h2>
 <form class="row" id="sform"><input id="q" placeholder="Song or artist" enterkeyhint="search"><button>Search</button></form>
+<div id="artists"></div>
 <div id="results"></div>
 
 <h2>Or paste a YouTube link</h2>
@@ -46,40 +57,72 @@
   <form class="row" id="kform"><input id="key" placeholder="AIza…"><button>Save on TV</button></form>
 </details>
 
-<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+// load PeerJS (free phone<->TV link), falling back to a second CDN if the first is down
+function loadPeer(cb) {
+  var urls = ['https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js', 'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js'];
+  (function next(i) {
+    if (window.Peer || i >= urls.length) return cb();
+    var s = document.createElement('script'); s.src = urls[i]; s.onload = cb; s.onerror = function () { next(i + 1); };
+    document.head.appendChild(s);
+  })(0);
+}
+</script>
 <script>
 var $ = function (s) { return document.querySelector(s); };
 var esc = function (s) { return String(s).replace(/[&<>"']/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; }); };
-var tvId = location.hash.slice(1), conn = null, results = [];
+var tvId = location.hash.slice(1) || localStorage.tvId || '', conn = null, results = [], artists = [];
 $('#name').value = localStorage.singer || '';
 $('#name').oninput = function () { localStorage.singer = this.value; };
 
 function send(m) { if (conn && conn.open) conn.send(m); else $('#status').textContent = 'Not connected — reopen the QR link'; }
 function addSong(song) { song.singer = $('#name').value; send({ t: 'add', song: song }); }
 
+var peer = null, retryTimer = null;
+// one pending retry at most: close and error can both fire for the same failure
+function retry() { if (!retryTimer) retryTimer = setTimeout(function () { retryTimer = null; peer.destroy(); connect(); }, 3000); }
+
 function connect() {
-  if (!tvId) return $('#status').textContent = 'Scan the QR code on the TV to connect.';
-  var peer = new Peer();
+  if (!tvId) { $('#cform').style.display = ''; return $('#status').textContent = 'Scan the QR code on the TV, or type the code it shows:'; }
+  localStorage.tvId = tvId;
+  if (!window.Peer) return $('#status').textContent = 'Could not load the connection library — check your internet and reload.';
+  peer = new Peer();
   peer.on('open', function () {
     conn = peer.connect(tvId, { reliable: true });
-    conn.on('open', function () { $('#status').textContent = '✅ Connected to TV'; });
-    conn.on('close', function () { $('#status').textContent = 'Disconnected — retrying…'; setTimeout(function () { peer.destroy(); connect(); }, 2000); });
+    conn.on('open', function () { $('#status').textContent = '✅ Connected to TV'; $('#cform').style.display = 'none'; send({ t: 'artists' }); });
+    conn.on('close', function () { stopMic(); $('#status').textContent = 'Disconnected — retrying…'; retry(); });
     conn.on('data', function (m) {
       if (m.t === 'state') {
         $('#queue').innerHTML = (m.now ? '<div>🎶 Now: ' + esc(m.now.title) + '</div>' : 'Nothing playing') +
           m.queue.map(function (s, i) { return '<div class="item"><span>' + (i + 1) + '. ' + esc(s.title) + (s.singer ? ' — ' + esc(s.singer) : '') + '</span><button data-rm="' + i + '">✕</button></div>'; }).join('');
       }
+      if (m.t === 'artists') {
+        artists = m.list;
+        $('#artists').innerHTML = artists.length ? '<div class="muted">Popular artists — tap to see their songs</div><div class="chips">' +
+          artists.map(function (a, i) { return '<button data-a="' + i + '">' + esc(a.name) + '</button>'; }).join('') + '</div>' : '';
+      }
       if (m.t === 'results') {
         results = m.list;
         $('#results').innerHTML = m.error ? '<p>' + esc(m.error) + '</p>' : results.map(function (s, i) {
-          return '<div class="item"><img src="https://i.ytimg.com/vi/' + s.id + '/mqdefault.jpg" alt=""><span>' + esc(s.title) + '</span><button data-i="' + i + '">+ Add</button></div>';
+          return '<div class="item"><img src="https://i.ytimg.com/vi/' + esc(s.id) + '/mqdefault.jpg" alt=""><span>' + esc(s.title) + '</span><button data-i="' + i + '">+ Add</button></div>';
         }).join('');
       }
     });
   });
-  peer.on('error', function (e) { $('#status').textContent = 'Can’t reach TV (' + e.type + '). Is the TV app open?'; });
+  peer.on('error', function (e) {
+    $('#status').textContent = 'Can’t reach TV (' + e.type + '). Is the TV app open? Retrying…';
+    if (e.type === 'peer-unavailable' && !location.hash) $('#cform').style.display = ''; // saved code may be stale: let them type a new one
+    retry();
+  });
 }
 
+$('#cform').onsubmit = function (e) {
+  e.preventDefault();
+  var code = $('#code').value.trim().toLowerCase();
+  if (!/^[a-z0-9]{4,12}$/.test(code)) return $('#status').textContent = 'That code doesn’t look right — it’s the letters after “Code:” on the TV.';
+  tvId = 'karaoke-tv-' + code; clearTimeout(retryTimer); retryTimer = null; if (peer) peer.destroy(); connect();
+};
+$('#artists').onclick = function (e) { var b = e.target.closest('[data-a]'); if (b) { $('#q').value = artists[b.dataset.a].name; $('#sform').onsubmit({ preventDefault: function () {} }); } };
 $('#sform').onsubmit = function (e) { e.preventDefault(); $('#results').innerHTML = '<p class="muted">Searching…</p>'; send({ t: 'search', q: $('#q').value }); };
 $('#results').onclick = function (e) { var b = e.target.closest('[data-i]'); if (b) { addSong(results[b.dataset.i]); b.textContent = '✓ Added'; b.disabled = true; } };
 $('#queue').onclick = function (e) { var b = e.target.closest('[data-rm]'); if (b) send({ t: 'remove', i: +b.dataset.rm }); };
@@ -93,9 +136,32 @@ $('#lform').onsubmit = async function (e) {
   $('#link').value = '';
 };
 $('#kform').onsubmit = function (e) { e.preventDefault(); send({ t: 'key', key: $('#key').value.trim() }); };
+// phone as microphone: stream the mic to the TV (WebRTC, direct on the same Wi-Fi)
+var micCall = null, micStream = null, wake = null;
+$('#mic').onclick = function () {
+  if (micCall) return stopMic();
+  if (!conn || !conn.open) return $('#status').textContent = 'Connect to the TV first.';
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return $('#status').textContent = 'This browser can’t share the mic — try Chrome or Safari.';
+  navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1, latency: 0 } }).then(function (st) {
+    micStream = st;
+    micCall = peer.call(tvId, st);
+    micCall.on('close', stopMic);
+    $('#mic').textContent = '🔴 Mic is live — tap to stop'; $('#micbox').style.display = '';
+    send({ t: 'micvol', v: $('#micvol').value / 100 });
+    if (navigator.wakeLock) navigator.wakeLock.request('screen').then(function (w) { wake = w; }, function () {}); // screen-off would cut the mic
+  }, function () { $('#status').textContent = 'Mic blocked — allow the microphone for this page in your browser settings.'; });
+};
+function stopMic() {
+  if (micCall) { var c = micCall; micCall = null; c.close(); }
+  if (micStream) micStream.getTracks().forEach(function (t) { t.stop(); });
+  if (wake) { wake.release(); wake = null; }
+  micStream = null; $('#mic').textContent = '🎤 Use phone as mic'; $('#micbox').style.display = 'none';
+}
+$('#micvol').oninput = function () { send({ t: 'micvol', v: this.value / 100 }); };
+$('#reacts').onclick = function (e) { var b = e.target.closest('[data-r]'); if (b) send({ t: 'react', k: b.dataset.r }); };
 $('#pause').onclick = function () { send({ t: 'pause' }); };
 $('#skip').onclick = function () { send({ t: 'skip' }); };
-connect();
+loadPeer(connect);
 </script>
 </body>
 </html>

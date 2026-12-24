@@ -1,0 +1,141 @@
+# 1) "catalog": weekly, rebuilds catalog.json (all karaoke songs, by artist/language/genre) with build_catalog.py
+# 2) "build": builds the Android TV / Google TV / Fire TV app. The whole Android project is written out below,
+#    so this one file (at .github/workflows/build.yml) is all you need for it.
+name: Build karaoke app
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+jobs:
+  catalog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Build and save catalog (weekly, by hand, or on a push when there is none yet)
+        if: github.event_name != 'push' || hashFiles('catalog.json') == ''
+        run: |
+          pip install -U yt-dlp
+          python3 build_catalog.py --selftest
+          python3 build_catalog.py
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git add catalog.json
+          git diff --cached --quiet || (git commit -m "Update song catalog" && git push)
+          # pushes made by this workflow's token may not trigger a Pages rebuild by themselves
+          gh api -X POST repos/${{ github.repository }}/pages/builds || true
+        env:
+          GH_TOKEN: ${{ github.token }}
+  build:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - name: Write Android project
+        run: |
+          mkdir -p $(dirname android/settings.gradle)
+          cat > android/settings.gradle <<'EOF_FILE'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'KaraokeTV'
+          include ':app'
+          EOF_FILE
+          mkdir -p $(dirname android/app/build.gradle)
+          cat > android/app/build.gradle <<'EOF_FILE'
+          plugins { id 'com.android.application' version '8.5.2' }
+
+          android {
+              namespace 'com.karaoke.tv'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.karaoke.tv'
+                  minSdk 21
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+                  // the website the TV app opens; CI passes your GitHub Pages URL
+                  resValue 'string', 'app_url', (project.findProperty('appUrl') ?: 'https://example.com/')
+              }
+          }
+          EOF_FILE
+          mkdir -p $(dirname android/app/src/main/AndroidManifest.xml)
+          cat > android/app/src/main/AndroidManifest.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-feature android:name="android.software.leanback" android:required="false" />
+              <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+              <application android:label="Karaoke" android:icon="@drawable/banner" android:banner="@drawable/banner"
+                  android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+                  <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="landscape"
+                      android:configChanges="orientation|screenSize|keyboard|keyboardHidden|navigation">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                          <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF_FILE
+          mkdir -p $(dirname android/app/src/main/java/com/karaoke/tv/MainActivity.java)
+          cat > android/app/src/main/java/com/karaoke/tv/MainActivity.java <<'EOF_FILE'
+          package com.karaoke.tv;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+
+          public class MainActivity extends Activity {
+              private WebView web;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  web = new WebView(this);
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setMediaPlaybackRequiresUserGesture(false);
+                  web.setWebViewClient(new WebViewClient());
+                  web.setWebChromeClient(new WebChromeClient());
+                  setContentView(web);
+                  web.loadUrl(getString(R.string.app_url));
+              }
+
+              // Back first goes to the page (player -> browse); exits only if the page didn't use it.
+              @Override
+              public void onBackPressed() {
+                  web.evaluateJavascript("typeof tvBack==='function'&&tvBack()", v -> { if (!"true".equals(v)) finish(); });
+              }
+          }
+          EOF_FILE
+          mkdir -p $(dirname android/app/src/main/res/drawable/banner.xml)
+          cat > android/app/src/main/res/drawable/banner.xml <<'EOF_FILE'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="320dp" android:height="180dp" android:viewportWidth="320" android:viewportHeight="180">
+              <path android:fillColor="#0D0B1A" android:pathData="M0,0h320v180h-320z" />
+              <path android:fillColor="#FF4FD8" android:pathData="M140,40a20,20 0,0 1,40 0v40a20,20 0,0 1,-40 0z" />
+              <path android:strokeColor="#FF4FD8" android:strokeWidth="8" android:pathData="M125,75a35,35 0,0 0,70 0M160,110v30M140,140h40" />
+          </vector>
+          EOF_FILE
+      - run: gradle -p android assembleDebug -PappUrl=https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+      - run: cp android/app/build/outputs/apk/debug/app-debug.apk karaoke-tv.apk
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk
+          name: Karaoke TV app (Android TV / Google TV / Fire TV)
+          files: karaoke-tv.apk

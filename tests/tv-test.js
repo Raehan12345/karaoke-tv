@@ -1,29 +1,229 @@
-// Run from repo root: node tests/tv-test.js  (mocks search, checks D-pad nav + queue)
+// Virtual TV test. Run from the repo root: node tests/tv-test.js [screenshot-dir]
+// Serves the app over http, fakes YouTube's player, the PeerJS phone link and the network,
+// then drives the TV with remote-control key presses (arrows / OK / Back) at 1080p and 720p.
 const { chromium } = require('playwright');
-(async () => {
-  const b = await chromium.launch(); const p = await b.newPage({ viewport: { width: 1920, height: 1080 } });
-  const errs = []; p.on('pageerror', e => errs.push(e.message));
-  await p.route('**/*', r => {
-    const u = r.request().url();
-    if (u.startsWith('file:')) return r.continue();
-    if (u.includes('instances.json')) return r.fulfill({ json: [['bad.test', { type: 'https', api: true, cors: true }], ['inv.test', { type: 'https', api: true, cors: true }]], headers: { 'access-control-allow-origin': '*' } });
-    if (u.includes('bad.test')) return r.fulfill({ status: 500, body: 'down' });
-    if (u.includes('inv.test/api/v1/search')) return r.fulfill({ json: Array.from({ length: 8 }, (_, i) => ({ type: 'video', videoId: 'abcdefghij' + i, title: 'Song ' + i + ' karaoke' })), headers: { 'access-control-allow-origin': '*' } });
-    return r.fulfill({ body: '' }); // block YT / peerjs / images
+const http = require('http'), fs = require('fs'), path = require('path'), assert = require('assert');
+
+const ROOT = path.join(__dirname, '..');
+const shots = process.argv[2];
+
+// ---- fakes injected in place of third-party scripts ----
+const FAKE_PEER = `
+window.__peers = [];
+function Emitter() {} Emitter.prototype.on = function (e, f) { (this.h = this.h || {}); (this.h[e] = this.h[e] || []).push(f); return this; };
+Emitter.prototype.emit = function (e, a) { ((this.h || {})[e] || []).forEach(function (f) { f(a); }); };
+function Conn() { var c = this; c.open = false; c.sent = []; setTimeout(function () { c.open = true; c.emit('open'); }, 5); }
+Conn.prototype = new Emitter(); Conn.prototype.send = function (m) { this.sent.push(JSON.parse(JSON.stringify(m))); };
+function Peer(id) { var p = this; __peers.push(p); setTimeout(function () { p.emit('open', id || 'phone'); }, 5); }
+Peer.prototype = new Emitter(); Peer.prototype.destroy = function () {}; Peer.prototype.reconnect = function () {};
+Peer.prototype.call = function (id, st) { var c = new Conn(); c.stream = st; c.close = function () { this.emit('close'); }; window.__call = c; return c; };
+Peer.prototype.connect = function (id) { window.__connectedTo = id; return (window.__phoneConn = new Conn()); };
+window.Conn = Conn;`;
+const FAKE_YT = `
+window.YT = { Player: function (el, o) {
+  var p = this; window.__yt = p; p.loaded = []; p.state = -1;
+  p.loadVideoById = function (id) { p.loaded.push(id); p.state = 1; };
+  p.stopVideo = function () { p.state = 5; }; p.pauseVideo = function () { p.state = 2; }; p.playVideo = function () { p.state = 1; };
+  p.getPlayerState = function () { return p.state; };
+  p.end = function () { o.events.onStateChange({ data: 0 }); }; p.fail = function () { o.events.onError({ data: 150 }); };
+  setTimeout(function () { o.events.onReady(); }, 0);
+} };
+setTimeout(function () { onYouTubeIframeAPIReady(); }, 0);`;
+
+// fake catalog: 30 English artists (artist N has 31-N songs), 1 Mandarin artist, some genres
+const vid = (i) => ('v' + String(i).padStart(10, '0'));
+const songs = []; let n = 0;
+for (let a = 1; a <= 30; a++) for (let k = 0; k < 31 - a; k++) songs.push([vid(n++), 'Artist ' + a, 'Song ' + a + '-' + k, 'English']);
+for (let k = 0; k < 5; k++) songs.push([vid(n++), '周杰伦 Jay Chou', '晴天 ' + k, 'Mandarin']);
+songs.push([vid(n++), 'Ed Sheeran', 'Perfect', 'English']);
+const CATALOG = { updated: '2026-12-24', songs, genres: { 'artist 1': 'Rock', 'artist 2': 'Rock', 'artist 3': 'Pop', '周杰伦 jay chou': 'C-Pop' } };
+
+function serve() {
+  return new Promise((res) => {
+    const srv = http.createServer((req, rsp) => {
+      const f = path.join(ROOT, decodeURIComponent(req.url.split(/[?#]/)[0]));
+      if (!f.startsWith(ROOT) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { rsp.writeHead(404); return rsp.end(); }
+      rsp.writeHead(200, { 'content-type': f.endsWith('.html') ? 'text/html; charset=utf-8' : 'application/octet-stream' }); rsp.end(fs.readFileSync(f));
+    }).listen(0, () => res(srv));
   });
-  await p.goto('file://' + process.cwd() + '/index.html');
-  await p.waitForSelector('.card');
-  console.log('cards', await p.locator('.card').count());
-  for (const k of ['ArrowDown', 'ArrowDown']) await p.keyboard.press(k);
-  console.log('focus after 2x down:', await p.evaluate(() => document.activeElement.className + ' ' + document.activeElement.textContent.slice(0, 20)));
-  await p.keyboard.press('ArrowDown'); await p.keyboard.press('Enter');
-  console.log('player class:', await p.evaluate(() => document.querySelector('#player').className), 'now:', await p.evaluate(() => now && now.title));
-  await p.evaluate(() => tvBack());
-  console.log('after back:', await p.evaluate(() => document.querySelector('#player').className));
-  await p.locator('.card').nth(2).click(); await p.locator('.card').nth(3).click();
-  console.log('queue len:', await p.evaluate(() => queue.length), '| up next bar has text:', await p.evaluate(() => /Up next/.test(document.querySelector('#bar').textContent)));
-  await p.evaluate(() => next());
-  console.log('after skip now:', await p.evaluate(() => now.title));
-  console.log('errors:', errs);
-  await b.close();
-})();
+}
+
+async function newPage(browser, base, { width, height, catalog }) {
+  const p = await browser.newPage({ viewport: { width, height } });
+  const errs = []; p.on('pageerror', (e) => errs.push(e.message)); p.errs = errs;
+  await p.route('**/*', (r) => {
+    const u = r.request().url();
+    if (u.startsWith(base)) {
+      if (u.endsWith('/catalog.json')) return catalog ? r.fulfill({ json: CATALOG }) : r.fulfill({ status: 404, body: '' });
+      return r.continue();
+    }
+    if (u.includes('peerjs')) return r.fulfill({ body: FAKE_PEER, contentType: 'text/javascript' });
+    if (u.includes('youtube.com/iframe_api')) return r.fulfill({ body: FAKE_YT, contentType: 'text/javascript' });
+    if (u.includes('instances.json')) return r.fulfill({ json: [['dead.test', { type: 'https', api: true, cors: true }], ['inv.test', { type: 'https', api: true, cors: true }]] });
+    if (u.includes('dead.test')) return r.fulfill({ status: 500, body: 'down' });
+    if (u.includes('inv.test/api/v1/search')) return r.fulfill({ json: [{ type: 'video', videoId: 'onlineVid01', title: 'Online Song (Karaoke)' }] });
+    if (/fonts\.(googleapis|gstatic)/.test(u)) return r.continue();
+    return r.fulfill({ status: 404, body: '' }); // QR images, thumbnails: not needed
+  });
+  return p;
+}
+const ev = (p, f, a) => p.evaluate(f, a);
+const focused = (p) => ev(p, () => document.activeElement.textContent.trim().slice(0, 40));
+const keys = async (p, ...ks) => { for (const k of ks) await p.keyboard.press(k); };
+
+(async () => {
+  const srv = await serve(); const base = 'http://localhost:' + srv.address().port;
+  const browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'] });
+  let checks = 0; const ok = (c, msg) => { assert.ok(c, msg); checks++; console.log('  ✓ ' + msg); };
+
+  for (const [width, height] of [[1920, 1080], [1280, 720]]) {
+    console.log(`TV ${width}x${height} with catalog`);
+    const p = await newPage(browser, base, { width, height, catalog: true });
+    await p.goto(base + '/index.html');
+    await p.waitForSelector('.artist');
+    ok((await p.textContent('#heading')) === 'Popular artists', 'home shows Popular artists');
+    ok((await p.textContent('.artist')).includes('Artist 1') && (await p.textContent('.artist')).includes('30 songs'), 'most popular artist first, with song count');
+    ok(await ev(p, () => document.querySelectorAll('#langs button').length === 3), 'language chips: All / English / Mandarin');
+
+    // D-pad from search box down to the first artist, OK opens their songs
+    await keys(p, 'ArrowDown'); ok(await ev(p, () => document.activeElement.parentNode.id === 'cats'), 'Down from search lands on the genre chips');
+    for (let i = 0; i < 4 && !(await ev(p, () => document.activeElement.classList.contains('artist'))); i++) await keys(p, 'ArrowDown');
+    ok(await ev(p, () => document.activeElement.classList.contains('artist')), 'D-pad reaches the artist grid');
+    await keys(p, 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft'); const f0 = await focused(p);
+    ok(f0.includes('Artist 1') || f0.includes('Artist 5'), 'Left walks to the first column (got: ' + f0 + ')');
+    await keys(p, 'ArrowUp'); ok(await ev(p, () => document.activeElement.parentNode.id === 'langs'), 'Up from the grid lands on the language chips'); await keys(p, 'ArrowDown'); const fa = await focused(p);
+    ok(fa.includes('Artist 1'), 'Up to the chips and back Down lands on the first artist (got: ' + fa + ')');
+    await keys(p, 'ArrowRight'); ok((await focused(p)).includes('Artist 2'), 'Right moves to next artist');
+    await keys(p, 'ArrowLeft', 'Enter');
+    ok((await p.textContent('#heading')) === 'Artist 1' && (await p.locator('.card').count()) === 30, 'OK on artist shows their 30 songs');
+    ok(await ev(p, () => document.activeElement.classList.contains('card')), 'focus moves into the song list');
+
+    // pick a song: splash countdown -> player
+    await keys(p, 'Enter');
+    ok(await ev(p, () => document.querySelector('#splash').className === 'on'), 'Next-up countdown shows');
+    ok((await p.textContent('#spSong')).includes('Song 1-0'), 'countdown shows the song');
+    await p.waitForTimeout(5600);
+    ok(await ev(p, () => document.querySelector('#splash').className === '' && __yt.loaded[0] === 'v0000000000'), 'countdown ends by itself and the video starts');
+    await keys(p, 'Enter'); ok(await ev(p, () => __yt.state === 2), 'OK pauses'); await keys(p, 'Enter'); ok(await ev(p, () => __yt.state === 1), 'OK resumes');
+    await keys(p, 'Escape'); ok(await ev(p, () => document.querySelector('#player').className === 'on mini'), 'Back shrinks the player so you can browse');
+
+    // queue two more, song end auto-advances, broken video auto-skips
+    await ev(p, () => { document.querySelectorAll('.card')[1].click(); document.querySelectorAll('.card')[2].click(); });
+    ok(await ev(p, () => queue.length === 2), 'two songs queued');
+    await ev(p, () => __yt.end());
+    ok(await ev(p, () => now.song === 'Song 1-1' && document.querySelector('#splash').className === 'on'), 'song end -> next singer countdown');
+    await keys(p, 'Enter'); await ev(p, () => __yt.fail());
+    ok(await ev(p, () => now.song === 'Song 1-2'), 'unplayable video is skipped automatically');
+    await keys(p, 'Enter'); await ev(p, () => __yt.end());
+    ok(await ev(p, () => now === null && document.querySelector('#player').className === ''), 'queue empty -> back to browsing');
+
+    // language + genre filters
+    await ev(p, () => document.querySelector('#cats button').click());
+    await ev(p, () => [...document.querySelectorAll('#langs button')].find((b) => b.textContent === 'Mandarin').click());
+    ok(await ev(p, () => document.querySelectorAll('.artist').length === 1 && document.querySelector('#heading').textContent === 'Popular artists · Mandarin'), 'Mandarin filter shows only Mandarin artists');
+    await ev(p, () => [...document.querySelectorAll('#langs button')].find((b) => b.textContent === 'All languages').click());
+    ok(await ev(p, () => [...document.querySelectorAll('#cats button')].map((b) => b.textContent).join() === 'My favourites,Popular artists,Rock,Pop,C-Pop'), 'genre chips come from the catalog, biggest first, after My favourites');
+    await ev(p, () => document.querySelector('#cats button').click());
+    ok(await ev(p, () => document.querySelector('#heading').textContent === 'My favourites' && document.querySelectorAll('.card').length === 3 && document.querySelector('.card b').textContent === 'Song 1-2'), 'My favourites lists songs sung on this TV (ties: most recent first)');
+    await p.reload(); await p.waitForSelector('.artist');
+    ok(await ev(p, () => document.querySelector('#cats button').textContent === 'My favourites'), 'favourites survive an app restart');
+    await ev(p, () => { localStorage.sung = 'broken{'; buildChips(); });
+    ok(await ev(p, () => document.querySelector('#cats button').textContent === 'Popular artists'), 'corrupt saved data is ignored, no crash');
+    await ev(p, () => [...document.querySelectorAll('#cats button')].find((b) => b.textContent === 'Rock').click());
+    ok(await ev(p, () => document.querySelectorAll('.card').length === 6), 'Rock shows max 3 songs per artist (variety)');
+
+    // search: catalog first, online fallback (skipping a dead server)
+    await p.fill('#q', 'perfect'); await p.focus('#q'); await keys(p, 'Enter');
+    await p.waitForFunction(() => document.querySelectorAll('.card').length === 1);
+    ok((await p.textContent('.card')).includes('Ed Sheeran'), 'search finds catalog songs instantly');
+    await p.fill('#q', 'zzz unknown'); await keys(p, 'Enter');
+    await p.waitForFunction(() => (document.querySelector('.card') || {}).textContent === 'Online Song (Karaoke)');
+    ok(true, 'unknown song falls back to online search, skipping a dead server');
+
+    // phone remote protocol (fake PeerJS connection)
+    await ev(p, () => { window.__c = new Conn(); __peers[0].emit('connection', __c); });
+    await p.waitForTimeout(30);
+    ok(await ev(p, () => __c.sent.some((m) => m.t === 'state')), 'TV sends queue state when a phone connects');
+    await ev(p, () => __c.emit('data', { t: 'add', song: { id: 'abcdefghijk', title: 'Phone pick', singer: 'Raehan' } }));
+    ok((await p.textContent('#spSinger')) === 'Raehan', 'song added from phone shows the singer name');
+    await ev(p, () => __c.emit('data', { t: 'add', song: { id: '<img onerror=alert(1)>', title: 'x' } }));
+    await ev(p, () => __c.emit('data', { t: 'add' }));
+    ok(await ev(p, () => queue.length === 0), 'bad phone messages are ignored');
+    await ev(p, () => __c.emit('data', { t: 'artists' })); await p.waitForTimeout(20);
+    ok(await ev(p, () => __c.sent.some((m) => m.t === 'artists' && m.list[0].name === 'Artist 1')), 'phone gets the popular artists list');
+    await ev(p, () => __c.emit('data', { t: 'search', q: 'jay chou' })); await p.waitForTimeout(20);
+    ok(await ev(p, () => __c.sent.some((m) => m.t === 'results' && m.list.length === 5)), 'phone search uses the catalog');
+    await ev(p, () => __c.emit('data', { t: 'skip' }));
+    ok(await ev(p, () => now === null), 'phone skip works');
+
+    // fair rotation: Raehan queues 3, then Mei queues 1 -> Mei sings 2nd, not 4th
+    await ev(p, () => { ['aaaaaaaaaa1', 'aaaaaaaaaa2', 'aaaaaaaaaa3'].forEach((id) => __c.emit('data', { t: 'add', song: { id, title: id, singer: 'Raehan' } })); __c.emit('data', { t: 'add', song: { id: 'bbbbbbbbbb1', title: 'b', singer: 'Mei' } }); });
+    ok(await ev(p, () => [now.singer].concat(queue.map((q) => q.singer)).join() === 'Raehan,Mei,Raehan,Raehan'), 'fair rotation lets a new singer in before someone\'s 2nd song');
+    await ev(p, () => { while (now) next(); });
+
+    // phone mic: a WebRTC call arrives, TV plays it, shows the badge, volume follows the phone
+    await ev(p, () => {
+      const ac = new AudioContext(), osc = ac.createOscillator(), dst = ac.createMediaStreamDestination(); osc.connect(dst); osc.start();
+      window.__mc = new Conn(); __mc.peer = __c.peer = 'phone-1'; __mc.answer = () => { __mc.answered = true; }; __mc.peerConnection = { getReceivers: () => [] };
+      __peers[0].emit('call', __mc); __mc.emit('stream', dst.stream);
+    });
+    ok(await ev(p, () => __mc.answered && mics['phone-1'] && mics['phone-1'].srcObject && document.querySelector('#mics').textContent === '1 phone mic live'), 'phone mic call is answered and played on the TV');
+    await ev(p, () => __c.emit('data', { t: 'micvol', v: 0.3 }));
+    ok(await ev(p, () => Math.abs(mics['phone-1'].volume - 0.3) < 0.01), 'mic volume slider controls the TV');
+    await ev(p, () => __mc.emit('close'));
+    ok(await ev(p, () => !mics['phone-1'] && document.querySelector('#mics').style.display === 'none'), 'mic badge goes away when the phone stops');
+
+    // reactions
+    await ev(p, () => { __c.emit('data', { t: 'react', k: 'fire' }); __c.emit('data', { t: 'react', k: '<script>' }); });
+    ok(await ev(p, () => document.querySelectorAll('#reacts span').length === 1 && document.querySelector('#reacts span').textContent === '🔥'), 'reactions float on the TV, unknown ones ignored');
+
+    if (shots) {
+      await keys(p, 'Escape');
+      await ev(p, () => { clearInterval(countT); now = null; queue = []; document.querySelector('#splash').className = ''; document.querySelector('#player').className = ''; now = { id: 'v0000000000', title: 'Artist 1 – Song 1-0', singer: 'Raehan' }; document.querySelector('#player').className = 'on mini'; render(); queue.push({ id: 'v0000000001', title: 'Artist 1 – Song 1-1', artist: 'Artist 1', song: 'Song 1-1', singer: 'Mei' }); setView(showArtists, 'Popular artists'); buildChips(); });
+      await p.locator('.artist').nth(1).focus(); await p.waitForTimeout(300);
+      await p.screenshot({ path: `${shots}/tv-${height}-browse.png` });
+    }
+    ok(p.errs.length === 0, 'no script errors (' + p.errs.join(' | ') + ')');
+    await p.close();
+  }
+
+  console.log('TV without catalog (first run, before the weekly job)');
+  const p = await newPage(browser, base, { width: 1920, height: 1080, catalog: false });
+  await p.goto(base + '/index.html');
+  await p.waitForFunction(() => (document.querySelector('.card') || {}).textContent === 'Online Song (Karaoke)');
+  ok((await ev(p, () => document.querySelectorAll('#cats button').length)) === 16, 'falls back to online search + genre buttons');
+  ok(p.errs.length === 0, 'no script errors');
+
+  console.log('Phone remote');
+  const r = await newPage(browser, base, { width: 390, height: 844, catalog: true });
+  await r.goto(base + '/remote.html');
+  ok(await r.isVisible('#cform'), 'no QR link: asks for the TV code');
+  await r.fill('#code', 'AB12CD'); await r.click('#cform button'); await r.waitForTimeout(50);
+  ok(await ev(r, () => __connectedTo === 'karaoke-tv-ab12cd' && localStorage.tvId === 'karaoke-tv-ab12cd'), 'typed code connects and is remembered');
+  ok(await ev(r, () => __phoneConn.sent.some((m) => m.t === 'artists')), 'phone asks TV for popular artists');
+  await ev(r, () => __phoneConn.emit('data', { t: 'artists', list: [{ name: 'Ed Sheeran', n: 1 }] }));
+  await r.fill('#name', 'Raehan'); await r.click('#artists button');
+  ok(await ev(r, () => __phoneConn.sent.some((m) => m.t === 'search' && m.q === 'Ed Sheeran')), 'tapping an artist searches their songs');
+  await ev(r, () => __phoneConn.emit('data', { t: 'results', list: [{ id: 'v0000000999', title: 'Ed Sheeran – Perfect' }] }));
+  await r.click('[data-i="0"]');
+  ok(await ev(r, () => __phoneConn.sent.some((m) => m.t === 'add' && m.song.singer === 'Raehan')), 'Add sends the song with your name');
+  await ev(r, () => __phoneConn.emit('data', { t: 'state', now: { title: '<b>x</b>' }, queue: [{ title: 'Q1', singer: 'Mei' }] }));
+  ok((await r.textContent('#queue')).includes('<b>x</b>') && (await r.textContent('#queue')).includes('Mei'), 'queue shows on phone, text is escaped');
+  await r.fill('#link', 'https://youtu.be/dQw4w9WgXcQ?si=abc'); await r.click('#lform button'); await r.waitForTimeout(100);
+  ok(await ev(r, () => __phoneConn.sent.some((m) => m.t === 'add' && m.song.id === 'dQw4w9WgXcQ')), 'pasted YouTube link is queued');
+  await r.click('#skip'); ok(await ev(r, () => __phoneConn.sent.some((m) => m.t === 'skip')), 'skip button works');
+  await r.click('#reacts [data-r="clap"]'); ok(await ev(r, () => __phoneConn.sent.some((m) => m.t === 'react' && m.k === 'clap')), 'reaction buttons send to TV');
+  await r.click('#mic'); await r.waitForFunction(() => window.__call);
+  ok(await ev(r, () => __call.stream.getAudioTracks().length === 1 && __connectedTo === 'karaoke-tv-ab12cd' && /live/.test(document.querySelector('#mic').textContent)), 'phone mic streams the microphone to the TV');
+  ok(await ev(r, () => __phoneConn.sent.some((m) => m.t === 'micvol' && m.v === 0.8)), 'mic volume is sent when the mic starts');
+  await r.click('#mic');
+  ok(await ev(r, () => __call.stream.getAudioTracks()[0].readyState === 'ended' && /Use phone as mic/.test(document.querySelector('#mic').textContent)), 'tapping again stops the mic and releases it');
+  if (shots) await r.screenshot({ path: `${shots}/phone.png` });
+  const r2 = await newPage(browser, base, { width: 390, height: 844, catalog: true });
+  await r2.addInitScript(() => localStorage.tvId = 'karaoke-tv-ab12cd'); await r2.goto(base + '/remote.html'); await r2.waitForTimeout(50);
+  ok(await ev(r2, () => __connectedTo === 'karaoke-tv-ab12cd'), 'reopening the remote reconnects to the last TV');
+  ok(r.errs.length === 0 && r2.errs.length === 0, 'no script errors on phone');
+
+  await browser.close(); srv.close();
+  console.log(`\nALL ${checks} CHECKS PASSED`);
+})().catch((e) => { console.error('FAILED:', e.message); process.exit(1); });
