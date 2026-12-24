@@ -12,7 +12,8 @@
     '#gm h1 { font-family: Monoton, Outfit, sans-serif; font-weight: 400; font-size: 4rem; margin: 0 0 1rem; color: #ffe3fa; text-shadow: 0 0 .2rem #fff, 0 0 .8rem #ff2bd6, 0 0 2rem #ff2bd6; }' +
     '#gm p { font-size: 1.5rem; margin: .6rem 0; }' +
     '#gm .gc { color: #18e0ff; font-weight: 800; }' +
-    '#gm .muted { color: #9d8fc7; font-size: 1.2rem; }' +
+    '#gm .muted { color: #c9b8ff; font-size: 1.5rem; }' +
+    '#gm h1.t { font-family: Outfit, sans-serif; font-weight: 800; }' +
     '#gm .gb { display: inline-block; vertical-align: top; width: 38vw; margin: .7rem; padding: 1.3rem 1.5rem; font: 600 1.5rem Outfit, sans-serif; color: #fff; border-radius: 1.2rem; background: rgba(255,255,255,.08); border: .2rem solid transparent; }' +
     '#gm .gb.sel { border-color: #ff2bd6; box-shadow: 0 0 0 .2rem #ff2bd6, 0 0 1.8rem rgba(255,43,214,.6); }' +
     '#gm .gb.ok { background: #18e0ff; color: #001a20; }' +
@@ -35,7 +36,9 @@
   function sendAll(m) { conns.forEach(function (c) { if (c.open) c.send(m); }); }
   function phones() { return conns.filter(function (c) { return c.open; }).length; }
   function rnd(n) { return Math.floor(Math.random() * n); }
-  function pool() { return cat.songs.slice(0, 300); } // catalog is sorted most popular artist first
+  // catalog is sorted most popular artist first; respect the TV's language filter unless it leaves too few songs
+  function pool() { var p = window.inLang ? cat.songs.filter(inLang) : cat.songs; return (p.length < 8 ? cat.songs : p).slice(0, 300); }
+  function refuse(msg) { toast(msg); return msg; }
 
   function open(g) {
     clearTimers();
@@ -76,10 +79,10 @@
 
   // ---------- Guess the Song ----------
   function startGuess() {
-    if (now) return toast('Finish the current song first');
-    if (!cat || cat.songs.length < 4) return toast('Games need the song list \u2014 try again later');
-    if (!player || !player.loadVideoById) return toast('Player not ready yet \u2014 try again in a moment');
-    open({ type: 'guess', round: 0, scores: {}, names: {} });
+    if (now) return refuse('Finish the current song first');
+    if (!cat || cat.songs.length < 4) return refuse('Games need the song list \u2014 try again later');
+    if (!player || !player.loadVideoById) return refuse('Player not ready yet \u2014 try again in a moment');
+    open({ type: 'guess', round: 0, scores: {}, fails: 0 });
     round();
   }
   function round() {
@@ -88,35 +91,37 @@
     for (var tries = 0; titles.length < 4 && tries < 200; tries++) { var t = p[rnd(p.length)].title; if (titles.indexOf(t) < 0) titles.push(t); }
     for (var i = titles.length - 1; i > 0; i--) { var j = rnd(i + 1), x = titles[i]; titles[i] = titles[j]; titles[j] = x; }
     G.round++; G.phase = 'round'; G.song = song; G.choices = titles; G.correct = titles.indexOf(song.title);
-    G.answers = {}; G.sel = 0; G.ends = Date.now() + SECS * 1000;
+    G.answers = {}; G.sel = 0; G.ends = Date.now() + SECS * 1000; G.sent = {};
     player.loadVideoById(song.id, 30); // ~30 s in: past the intro, into the chorus-ish part
     $('#player').className = 'on';
-    sendAll({ t: 'game', g: 'guess', round: G.round, choices: titles, ends: SECS * 1000 });
+    conns.forEach(function (c) { if (c.open) { sendRound(c); clearTimers(); tick(); } });
     tick();
   }
-  function tick() {
-    var left = Math.max(0, Math.ceil((G.ends - Date.now()) / 1000)), n = phones(), got = Object.keys(G.answers).length;
+  function sendRound(c) { G.sent[c.peer] = 1; c.send({ t: 'game', g: 'guess', round: G.round, choices: G.choices, ends: Math.max(0, G.ends - Date.now()) }); }
+  function tick() { // only phones that got this round's question count towards "x/y answered"
+    var left = Math.max(0, Math.ceil((G.ends - Date.now()) / 1000)), got = Object.keys(G.answers).length,
+      n = conns.filter(function (c) { return c.open && G.sent[c.peer]; }).length;
     if (!left || (n && got >= n) || (!n && G.answers.tv)) return reveal();
     show('<h1>Guess the song! \uD83C\uDFB5</h1><p>Round ' + G.round + '/' + ROUNDS + ' \u00b7 <span class="gc">' + left + '</span> s \u00b7 ' +
       (n ? got + '/' + n + ' phones answered' : 'Scan the QR to play on your phone') + '</p>' +
       G.choices.map(function (t, i) { return '<button class="gb' + (!n && G.sel === i ? ' sel' : '') + '" data-ga="' + i + '">' + esc(t) + '</button>'; }).join('') +
-      '<p class="muted">' + (n ? 'Answer on your phone \u2014 faster = more points \u00b7 OK skip \u00b7 Back quit' : 'Arrows + OK to answer here \u00b7 Back quit') + '</p>');
+      '<p class="muted">' + (n ? 'Answer on your phone \u2014 faster = more points \u00b7 OK reveal answer \u00b7 Back quit' : 'Arrows + OK to answer here \u00b7 Back quit') + '</p>');
     later(tick, 1000);
   }
   function answer(key, name, i) {
     if (G.answers[key] || !(i >= 0 && i < 4)) return;
     var ms = Math.max(0, Math.min(SECS * 1000, G.ends - Date.now()));
     G.answers[key] = { name: name, pts: i === G.correct ? 100 + Math.round(ms / (SECS * 10)) : 0 };
-    if (!(name in G.scores)) G.scores[name] = 0;
-    G.scores[name] += G.answers[key].pts;
+    var sc = G.scores[key] = G.scores[key] || { score: 0 }; // by phone, so two "Mom"s stay apart
+    sc.name = name; sc.score += G.answers[key].pts;
     clearTimers(); tick();
   }
   function reveal() {
     clearTimers();
-    G.phase = 'reveal';
+    G.phase = 'reveal'; G.fails = 0;
     var got = Object.keys(G.answers).map(function (k) { return G.answers[k]; }).sort(function (a, b) { return b.pts - a.pts; });
     sendAll({ t: 'game', g: 'reveal', round: G.round, answer: G.correct, title: G.song.title });
-    show('<p class="gc">It was\u2026</p><h1>' + esc(G.song.title) + '</h1><p>' +
+    show('<p class="gc">It was\u2026</p><h1 class="t">' + esc(G.song.title) + '</h1><p>' +
       (got.length ? got.map(function (a) { return esc(a.name) + ' ' + (a.pts ? '+' + a.pts : '\u2717'); }).join(' \u00b7 ') : 'Nobody answered') +
       '</p><p class="muted">OK next \u00b7 Back quit</p>', 'peek'); // video uncovered: see the singer
     later(G.round >= ROUNDS ? over : round, 3000);
@@ -126,10 +131,11 @@
     G.phase = 'over';
     if (player && player.stopVideo) player.stopVideo();
     $('#player').className = '';
-    var board = Object.keys(G.scores).map(function (n) { return { name: n, score: G.scores[n] }; }).sort(function (a, b) { return b.score - a.score; });
-    if (board[0] && board[0].score > 0 && window.partyStats) partyStats.champions.push({ game: 'Guess the Song', name: board[0].name, score: board[0].score });
+    var board = Object.keys(G.scores).map(function (k) { return G.scores[k]; }).sort(function (a, b) { return b.score - a.score; });
+    var top = board.filter(function (b) { return b.score > 0 && b.score === board[0].score; }); // ties share the crown
+    if (window.partyStats) top.forEach(function (b) { partyStats.champions.push({ game: 'Guess the Song', name: b.name, score: b.score }); });
     sendAll({ t: 'game', g: 'over', board: board });
-    show('<h1>' + (board[0] && board[0].score ? '\uD83C\uDFC6 ' + esc(board[0].name) : 'Game over') + '</h1>' +
+    show('<h1>' + (top.length ? '\uD83C\uDFC6 ' + top.map(function (b) { return esc(b.name); }).join(' &amp; ') : 'Game over') + '</h1>' +
       (board.length ? '<ol>' + board.map(function (b) { return '<li>' + esc(b.name) + ' \u2014 ' + b.score + '</li>'; }).join('') + '</ol>' : '<p>No answers this time</p>') +
       '<p class="muted">OK close</p>');
   }
@@ -142,7 +148,7 @@
     return out;
   }
   function startRoulette() {
-    if (names().length < 2) return toast('Need at least 2 singers \u2014 add songs with your name from the phone');
+    if (names().length < 2) return refuse('Need at least 2 singers \u2014 add songs with your name from the phone');
     open({ type: 'roulette' });
     spinAll();
   }
@@ -172,11 +178,11 @@
   function finish(name, s) {
     G.spinning = false;
     if (!s) return drawRoulette(name, 'Your turn \u2014 pick any song!', 'OK spin again \u00b7 Back close');
-    var idle = !now;
+    var idle = !now && !held; // on hold, add() won't start it
     if (!add({ id: s.id, title: s.title, artist: s.artist, song: s.song, lang: s.lang, singer: name })) return drawRoulette(name, s.title + ' is already queued', 'OK spin again \u00b7 Back close');
     toast(name + ' sings ' + s.title + '!');
+    if (idle) return close(); // their song starts now: step aside for the "Next up" screen
     drawRoulette(name, s.title, 'Added to the queue \u00b7 OK spin again \u00b7 Back close');
-    if (idle) later(close, 2500); // their song is starting now: let them see the "Next up" screen
   }
 
   // ---------- entry points (called by index.html) ----------
@@ -200,7 +206,8 @@
   function message(c, m) {
     if (!m || typeof m !== 'object') return false;
     if (G && G.type === 'guess') { // the game owns the player: songs wait in the queue, skip is ignored
-      if (m.t === 'skip') return true;
+      if (m.t === 'pause' || m.t === 'resume') return true;
+      if (m.t === 'skip') { c.send({ t: 'game', g: 'note', msg: 'Skip is off during the game' }); return true; }
       if (m.t === 'add') {
         if (m.song && /^[\w-]{11}$/.test(m.song.id)) { if (add({ id: m.song.id, title: String(m.song.title).slice(0, 150), singer: String(m.song.singer || '').slice(0, 40) }, true)) toast('Queued \u2014 plays after the game'); }
         return true;
@@ -211,8 +218,8 @@
     if (name) phoneNames[c.peer] = name;
     if (m.g === 'start' && (!G || G.type === 'menu')) {
       G = null; // leave the menu
-      if (m.game === 'guess') startGuess(); else if (m.game === 'roulette') startRoulette();
-      if (!G) close(); // start refused (toast shown)
+      var why = m.game === 'guess' ? startGuess() : m.game === 'roulette' ? startRoulette() : '';
+      if (!G) { close(); if (why) c.send({ t: 'game', g: 'refused', msg: why }); } // start refused: tell the TV and the phone
     }
     if (m.g === 'answer' && G && G.type === 'guess' && G.phase === 'round' && m.round === G.round)
       answer(c.peer, name || 'Player ' + (conns.indexOf(c) + 1), +m.i);
@@ -223,6 +230,16 @@
     message: function (c, m) { return safe(function () { return message(c, m); }); },
     key: function (k) { return safe(function () { return key(k); }); },
     menu: function () { safe(menu); },
-    active: function () { return !!G && G.type === 'guess'; } // only Guess the Song uses the player
+    active: function () { return !!G && G.type === 'guess'; }, // only Guess the Song uses the player
+    // a phone connected mid-round gets the current question
+    joined: function (c) { safe(function () { if (G && G.type === 'guess' && G.phase === 'round' && c.open) { sendRound(c); clearTimers(); tick(); } }); },
+    // the clip can't play: replay the round with another song (give up after a few in a row, e.g. offline)
+    error: function () {
+      safe(function () {
+        if (!G || G.type !== 'guess' || G.phase !== 'round') return;
+        if (++G.fails > 3) { close(); return toast('Clips won\u2019t play right now \u2014 game stopped'); }
+        G.round--; round();
+      });
+    }
   };
 })();

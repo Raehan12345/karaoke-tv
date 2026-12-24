@@ -26,6 +26,8 @@ jobs:
       - name: Build and save catalog (weekly, by hand, or on a push when there is none yet)
         if: github.event_name != 'push' || hashFiles('catalog.json') == ''
         run: |
+          # a push that waited behind another catalog run: skip if that run has saved a catalog meanwhile
+          if [ "${{ github.event_name }}" = push ] && git fetch -q origin "$GITHUB_REF_NAME" && git cat-file -e FETCH_HEAD:catalog.json 2>/dev/null; then echo "catalog already built"; exit 0; fi
           pip install -U yt-dlp
           python3 build_catalog.py --selftest
           python3 build_catalog.py
@@ -102,7 +104,12 @@ jobs:
 
           import android.app.Activity;
           import android.os.Bundle;
+          import android.os.Handler;
+          import android.view.WindowManager;
+          import android.webkit.RenderProcessGoneDetail;
           import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceError;
+          import android.webkit.WebResourceRequest;
           import android.webkit.WebSettings;
           import android.webkit.WebView;
           import android.webkit.WebViewClient;
@@ -118,7 +125,20 @@ jobs:
                   s.setJavaScriptEnabled(true);
                   s.setDomStorageEnabled(true);
                   s.setMediaPlaybackRequiresUserGesture(false);
-                  web.setWebViewClient(new WebViewClient());
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); // no screensaver mid-song
+                  web.setWebViewClient(new WebViewClient() {
+                      // TV booted before Wi-Fi was up: retry instead of showing an error page forever
+                      @Override
+                      public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
+                          if (r.isForMainFrame()) {
+                              v.loadData("<body style='background:#0b0618;color:#fff;font:28px sans-serif;text-align:center;padding-top:20%'>Waiting for the internet&hellip;</body>", "text/html; charset=utf-8", null);
+                              new Handler().postDelayed(() -> v.loadUrl(getString(R.string.app_url)), 5000);
+                          }
+                      }
+                      // the TV freed the browser engine to save memory: start fresh instead of a blank screen
+                      @Override
+                      public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail d) { recreate(); return true; }
+                  });
                   web.setWebChromeClient(new WebChromeClient());
                   setContentView(web);
                   web.loadUrl(getString(R.string.app_url));

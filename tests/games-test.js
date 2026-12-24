@@ -103,12 +103,23 @@ const lastGame = (p, who, g) => ev(p, ([who, g]) => window[who].sent.filter((m) 
   await p.waitForTimeout(30);
   await chip(p, 'Party games'); await keys(p, 'Enter', 'Enter');
   let q = await lastGame(p, '__a', 'guess');
-  ok(q && q.round === 1 && q.choices.length === 4 && new Set(q.choices).size === 4 && q.ends === 10000, 'phones get round 1 with 4 different choices');
+  ok(q && q.round === 1 && q.choices.length === 4 && new Set(q.choices).size === 4 && q.ends > 9000 && q.ends <= 10000, 'phones get round 1 with 4 different choices');
   ok(await ev(p, () => document.querySelector('#player').className === 'on' && __yt.state === 1 && Games.active()), 'clip plays fullscreen while the game is active');
   ok((await gm(p)).includes('Guess the song!') && (await gm(p)).includes('Round 1/5') && (await gm(p)).includes('0/2 phones answered'), 'TV covers the video: title, round, answered count');
   await ev(p, () => __a.emit('data', { t: 'add', song: { id: 'eeeeeeeeee1', title: 'Wait for it', singer: 'Mei' } }));
   await ev(p, () => __a.emit('data', { t: 'skip' }));
   ok(await ev(p, () => now === null && queue.length === 1 && __yt.state === 1), 'songs added during the game wait in the queue; skip cannot kill the clip');
+  ok(await ev(p, () => __a.sent.some((m) => m.t === 'game' && m.g === 'note' && m.msg === 'Skip is off during the game')), 'phone skip during the game gets "Skip is off during the game"');
+  await ev(p, () => __a.emit('data', { t: 'pause' }));
+  ok(await ev(p, () => __yt.state === 1), 'phone pause is ignored during the game');
+  ok((await gm(p)).includes('OK reveal answer') && await ev(p, () => { const m = getComputedStyle(document.querySelector('#gm .muted')); return parseFloat(m.fontSize) === parseFloat(getComputedStyle(document.documentElement).fontSize) * 1.5 && m.color === 'rgb(201, 184, 255)'; }), 'TV hint reads "OK reveal answer", 1.5rem, #c9b8ff');
+  await ev(p, () => { window.__c = new Conn(); __c.peer = 'pc'; __peers[0].emit('connection', __c); });
+  await p.waitForTimeout(30);
+  ok((await lastGame(p, '__c', 'guess') || {}).round === 1 && (await gm(p)).includes('0/3 phones answered'), 'phone joining mid-round gets the current question and is counted');
+  await ev(p, () => { __c.open = false; });
+  const clip1 = await ev(p, () => __yt.loaded.length);
+  await ev(p, () => __yt.fail());
+  ok(await ev((p), (n) => __yt.loaded.length === n + 1 && __a.sent.filter((m) => m.g === 'guess' && m.round === 1).length === 2, clip1) && (await gm(p)).includes('Round 1/5'), 'a clip that can\'t play re-rolls the round');
   for (let r = 1; r <= 5; r++) {
     q = await lastGame(p, '__a', 'guess'); const ci = await correctIdx(p, q.choices);
     ok(q.round === r && ci >= 0, `round ${r}: the playing song is one of the choices`);
@@ -118,6 +129,7 @@ const lastGame = (p, who, g) => ev(p, ([who, g]) => window[who].sent.filter((m) 
       ok(rv && rv.round === 1 && rv.answer === ci && (await gm(p)).includes('It was'), 'all phones answered: answer revealed at once');
       ok(await ev(p, () => document.querySelector('#gm').className.includes('peek')), 'reveal uncovers the video');
       ok(/Alice \+(1\d\d|200)/.test(await gm(p)) && (await gm(p)).includes('Bob ✗'), 'fast right answer scores 100-200, wrong scores 0');
+      ok(await ev(p, () => { const h = getComputedStyle(document.querySelector('#gm h1')); return h.fontFamily.startsWith('Outfit') && h.fontWeight === '800'; }), 'song title on the reveal uses Outfit 800');
       await ev(p, (r) => __a.emit('data', { t: 'game', g: 'answer', round: r, i: 0, name: 'Alice' }), r);
     }
     await keys(p, 'Enter'); // OK = next round
@@ -131,16 +143,36 @@ const lastGame = (p, who, g) => ev(p, ([who, g]) => window[who].sent.filter((m) 
   ok(await ev(p, () => __a.sent.some((m) => m.t === 'game' && m.g === 'end')), 'phones are told the game closed');
   await ev(p, () => { while (now) next(); });
 
+  // same names stay apart; a tie crowns both
+  await ev(p, () => Games.menu()); await keys(p, 'Enter');
+  for (let r = 1; r <= 5; r++) {
+    q = await lastGame(p, '__a', 'guess'); const ci = await correctIdx(p, q.choices);
+    await ev(p, ([r, ci]) => { const d = Date.now(), dn = Date.now; Date.now = () => d; __a.emit('data', { t: 'game', g: 'answer', round: r, i: ci, name: 'Mom' }); __b.emit('data', { t: 'game', g: 'answer', round: r, i: ci, name: 'Mom' }); Date.now = dn; }, [r, ci]);
+    await keys(p, 'Enter');
+  }
+  const tie = await lastGame(p, '__a', 'over');
+  ok(tie.board.length === 2 && tie.board[0].score === tie.board[1].score && (await gm(p)).includes('🏆 Mom & Mom') && await ev(p, () => partyStats.champions.length === 3), 'two "Mom"s score apart; a tie crowns both');
+  await keys(p, 'Enter');
+
   // start refused while a song plays
   await ev(p, () => add(cat.songs[0]));
   await ev(p, () => __a.emit('data', { t: 'game', g: 'start', game: 'guess', name: 'Alice' }));
   ok((await toastText(p)).includes('Finish the current song first') && (await gm(p)) === '', 'no Guess the Song during a song');
+  ok((await lastGame(p, '__a', 'refused') || {}).msg === 'Finish the current song first', 'the phone is told why the game did not start');
   await ev(p, () => { while (now) next(); });
 
   // TV-only: no phones, answer with arrows + OK; time-out reveal
   await ev(p, () => { __a.open = false; __b.open = false; });
   await ev(p, () => Games.menu());
   ok(await ev(p, () => tvBack() === true && !Games.active() && !document.querySelector('#gm.on, #gm[style*="block"]')), 'Android Back (tvBack) closes the games menu instead of exiting the app');
+  // language filter: used for the pool, unless it leaves fewer than 8 songs
+  const choiceArtists = () => ev(p, () => [...document.querySelectorAll('#gm .gb')].map((b) => cat.songs.find((s) => s.title === b.textContent).artist));
+  await ev(p, () => { window.__inLang = inLang; inLang = (s) => s.artist === 'Artist 1' || s.artist === 'Artist 2'; Games.menu(); }); await keys(p, 'Enter');
+  ok((await choiceArtists()).every((a) => a === 'Artist 1' || a === 'Artist 2'), 'Guess the Song uses the language filter');
+  await keys(p, 'Escape');
+  await ev(p, () => { inLang = (s) => s.lang === 'Mandarin'; Games.menu(); }); await keys(p, 'Enter');
+  ok((await choiceArtists()).length === 4, 'a language with < 8 songs falls back to all songs');
+  await keys(p, 'Escape'); await ev(p, () => { inLang = __inLang; while (now) next(); });
   await ev(p, () => Games.menu()); await keys(p, 'Enter');
   ok((await gm(p)).includes('Scan the QR to play on your phone'), 'no phones: TV says scan the QR');
   await keys(p, 'ArrowRight', 'ArrowDown');
@@ -159,13 +191,21 @@ const lastGame = (p, who, g) => ev(p, ([who, g]) => window[who].sent.filter((m) 
   ok(await ev(p, () => now && document.querySelector('#splash').className === 'on'), 'queueing a song afterwards works as usual');
   await ev(p, () => { while (now) next(); });
 
-  // Song Roulette, started from a phone (Alice and Bob are known from the game)
+  // Song Roulette, started from a phone (Alice, Bob and Mom are known from the game)
   await ev(p, () => { __a.open = true; __a.emit('data', { t: 'game', g: 'start', game: 'roulette', name: 'Alice' }); });
   ok((await gm(p)).includes('Song Roulette'), 'phone starts Song Roulette');
   await p.waitForFunction(() => now, null, { timeout: 8000 });
-  ok(await ev(p, () => ['Alice', 'Bob'].includes(now.singer) && cat.songs.some((s) => s.id === now.id && s.title === now.title)), 'roulette picks a singer and queues a catalog song for them');
+  ok(await ev(p, () => ['Alice', 'Bob', 'Mom'].includes(now.singer) && cat.songs.some((s) => s.id === now.id && s.title === now.title)), 'roulette picks a singer and queues a catalog song for them');
+  ok((await gm(p)) === '', 'nothing was playing: roulette closes at once so "Next up" is visible');
   await p.waitForTimeout(2700);
   ok((await gm(p)) === '' && await ev(p, () => document.querySelector('#splash').className === 'on'), 'roulette steps aside for the "Next up" screen');
+  await ev(p, () => { while (now) next(); });
+
+  // on hold: phones are told, and can resume
+  await ev(p, () => { add(cat.songs[5]); hold(); });
+  ok(await ev(p, () => { const st = __a.sent.filter((m) => m.t === 'state').pop(); return st.held === true && !st.now && st.queue.length === 1; }), 'state sent to phones says the TV is on hold');
+  await ev(p, () => __a.emit('data', { t: 'resume' }));
+  ok(await ev(p, () => now && now.id === cat.songs[5].id), 'phone resume starts the held song');
   await ev(p, () => { while (now) next(); });
 
   // a game crash never breaks karaoke
@@ -199,17 +239,34 @@ const lastGame = (p, who, g) => ev(p, ([who, g]) => window[who].sent.filter((m) 
   ok(await ev(r, () => __phoneConn.sent.some((m) => m.t === 'game' && m.g === 'start' && m.game === 'guess' && m.name === 'Raehan')), 'Guess the Song button starts the game on the TV with your name');
   await r.click('#groul');
   ok(await ev(r, () => __phoneConn.sent.some((m) => m.t === 'game' && m.g === 'start' && m.game === 'roulette')), 'Song Roulette button starts roulette');
+  await ev(r, () => __phoneConn.emit('data', { t: 'game', g: 'refused', msg: 'Finish the current song first' }));
+  ok((await r.textContent('#gmsg')) === 'Finish the current song first', 'phone shows why the TV refused the game');
   await ev(r, () => __phoneConn.emit('data', { t: 'game', g: 'guess', round: 2, choices: ['A – 1', 'B – 2', '<b>C</b> – 3', 'D – 4'], ends: 10000 }));
   ok(await ev(r, () => document.querySelectorAll('#game [data-g]').length === 4 && document.querySelectorAll('#game b b').length === 0 && document.querySelector('#game').textContent.includes('<b>C</b>')), '4 answer buttons appear, titles escaped');
+  ok(/⏱ (10|9) s/.test(await r.textContent('#gleft')) && (await r.textContent('#gmsg')) === '', 'phone shows the seconds left');
+  await ev(r, () => __phoneConn.emit('data', { t: 'game', g: 'note', msg: 'Skip is off during the game' }));
+  ok((await r.textContent('#gmsg')) === 'Skip is off during the game' && await ev(r, () => document.querySelectorAll('#game [data-g]').length === 4), 'skip note shows without clearing the question');
+  await r.fill('#name', ''); await r.click('#game [data-g="0"]');
+  ok(await ev(r, () => !__phoneConn.sent.some((m) => m.g === 'answer') && document.querySelector('#namehint').style.display !== 'none'), 'no name: answer not sent, name asked for');
+  await r.fill('#name', 'Raehan');
   await r.click('#game [data-g="2"]');
   ok(await ev(r, () => __phoneConn.sent.some((m) => m.t === 'game' && m.g === 'answer' && m.round === 2 && m.i === 2 && m.name === 'Raehan')), 'answer is sent with round, choice and name');
   ok(await ev(r, () => [...document.querySelectorAll('#game [data-g]')].every((b) => b.disabled)), 'buttons lock after answering');
   await ev(r, () => __phoneConn.emit('data', { t: 'game', g: 'reveal', round: 2, answer: 1, title: 'B – 2' }));
   ok(await ev(r, () => { const b = document.querySelectorAll('#game [data-g]'); return b[1].textContent.startsWith('✓') && b[2].textContent.startsWith('✗') && document.querySelector('#game').textContent.includes('It was B – 2'); }), 'reveal shows ✓ on the answer and ✗ on your pick');
+  ok(await ev(r, () => { const b = document.querySelectorAll('#game [data-g]'); return getComputedStyle(b[1]).opacity === '1' && getComputedStyle(b[2]).opacity === '0.45'; }), 'reveal: right answer at full opacity, others faded');
   await ev(r, () => __phoneConn.emit('data', { t: 'game', g: 'over', board: [{ name: 'Mei', score: 480 }, { name: 'Raehan', score: 120 }] }));
   ok((await r.textContent('#game')).includes('Final scores') && (await r.textContent('#game')).includes('Mei480'), 'final board shows on the phone');
   await ev(r, () => __phoneConn.emit('data', { t: 'game', g: 'end' }));
   ok((await r.textContent('#game')) === '', 'game box clears when the TV closes the game');
+  await ev(r, () => __phoneConn.emit('data', { t: 'results', list: [{ id: 'mmmmmmmmmm1', title: 'Mine' }] }));
+  await r.click('#results [data-i="0"]'); await r.fill('#name', 'Rae');
+  await ev(r, () => __phoneConn.emit('data', { t: 'state', now: { id: 'nnnnnnnnnn1', title: 'N1', singer: 'Mei' }, queue: [{ id: 'mmmmmmmmmm1', title: 'Mine', singer: 'Raehan' }] }));
+  ok(await ev(r, () => document.querySelectorAll('#queue [data-rm]').length === 1 && document.querySelector('#queue').textContent.includes('Now: N1 — Mei')), 'your songs keep ✕ after renaming; "Now" shows the singer');
+  await r.fill('#name', 'Raehan');
+  await ev(r, () => __phoneConn.emit('data', { t: 'state', now: null, held: true, queue: [{ id: 'qqqqqqqqqq1', title: 'Q1', singer: 'Mei' }] }));
+  await r.click('#resume');
+  ok((await r.textContent('#queue')).includes('On hold') && await ev(r, () => __phoneConn.sent.some((m) => m.t === 'resume')), 'TV on hold: phone shows On hold and ▶ Start sends resume');
   await ev(r, () => __phoneConn.emit('data', { t: 'state', now: null, queue: [{ id: 'qqqqqqqqqq1', title: 'Q1', singer: 'Mei' }, { id: 'qqqqqqqqqq2', title: 'Q2', singer: ' raehan ' }] }));
   ok(await ev(r, () => document.querySelectorAll('#queue [data-rm]').length === 1 && document.querySelector('#queue').textContent.includes("You're #2")), 'queue: ✕ and "You\'re #N" only on your own songs');
   await r.click('#queue [data-rm]');

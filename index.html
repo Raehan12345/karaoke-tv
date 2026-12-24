@@ -323,7 +323,7 @@ function onYouTubeIframeAPIReady() {
       onReady: function () { if (now && !$('#splash').className) player.loadVideoById(now.id); },
       // during the splash the next song isn't loaded yet: a late event from the old video must not skip it
       onStateChange: function (e) { if (e.data === 0 && !$('#splash').className && !gameOn()) next(); },
-      onError: function () { if ($('#splash').className || gameOn()) return; toast('That video can’t play on TV — skipping'); next(); } // 100/101/150/153: not found / not embeddable
+      onError: function () { if (gameOn()) { safe(function () { Games.error && Games.error(); }); return; } if ($('#splash').className) return; toast('That video can’t play on TV — skipping'); next(); } // 100/101/150/153: not found / not embeddable
     }
   });
 }
@@ -367,7 +367,7 @@ function render() {
     var qb = document.querySelectorAll('#queue button'), b = qb[Math.min(+fi, qb.length - 1)];
     if (b) b.focus(); else focusFirst();
   }
-  var state = { t: 'state', now: now, queue: queue };
+  var state = { t: 'state', now: now, queue: queue, held: held };
   conns.forEach(function (c) { if (c.open) c.send(state); });
 }
 function showResults(list) {
@@ -544,7 +544,7 @@ function startPeer() {
   });
   peer.on('connection', function (c) {
     conns.push(c);
-    c.on('open', function () { render(); });
+    c.on('open', function () { render(); if (window.Games && Games.joined) safe(function () { Games.joined(c); }); });
     c.on('close', function () { conns = conns.filter(function (x) { return x !== c; }); });
     c.on('data', function (m) {
       if (!m || typeof m !== 'object') return;
@@ -555,6 +555,7 @@ function startPeer() {
       if (m.t === 'micfx' && FX.hasOwnProperty(m.fx)) { (micPrefs[c.peer] = micPrefs[c.peer] || {}).fx = m.fx; applyMic(c.peer); }
       if (m.t === 'react' && EMOJI.hasOwnProperty(m.k)) react(m.k);
       if (m.t === 'pause') playPause();
+      if (m.t === 'resume' && !now && queue.length) next();
       if (m.t === 'remove') { // by id (index may be stale on the phone), index as fallback
         var ri = m.id ? queue.map(function (x) { return x.id; }).indexOf(m.id) : m.i >= 0 ? +m.i : -1;
         if (ri >= 0) { queue.splice(ri, 1); render(); }

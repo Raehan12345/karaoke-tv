@@ -24,6 +24,7 @@
   #micfx button { flex: 1; padding: .6rem .3rem; } #micfx .on { background: #ff4fd8; color: #000; font-weight: 700; }
   #game button { display: block; width: 100%; margin: .5rem 0; padding: 1.1rem; font-size: 1.15rem; font-weight: 700; color: #000; }
   #game button:disabled { opacity: .45; } #game button.picked { opacity: 1; outline: 3px solid #fff; }
+  #game button.ok { opacity: 1; outline: 4px solid #fff; }
 </style>
 </head>
 <body>
@@ -47,6 +48,7 @@
 
 <h2>Party games</h2>
 <div class="row"><button class="big" id="gguess" style="background:#18e0ff">🎵 Guess the Song</button><button class="big" id="groul" style="background:#ffd23f">🎲 Song Roulette</button></div>
+<div id="gmsg" style="color:#ffd23f"></div>
 <div id="game"></div>
 
 <h2>Search</h2>
@@ -92,7 +94,14 @@ function myName() {
 }
 
 function send(m) { if (conn && conn.open) { conn.send(m); return true; } $('#status').textContent = 'Not connected to the TV yet — retrying…'; return false; }
-function addSong(song) { var n = myName(); if (!n) return false; song.singer = n; return send({ t: 'add', song: song }); }
+// ids of songs this phone added, so ✕ / "You're #N" survive a rename
+function myIds() { try { return JSON.parse(localStorage.myIds || '[]'); } catch (e) { return []; } }
+function addSong(song) {
+  var n = myName(); if (!n) return false; song.singer = n;
+  if (!send({ t: 'add', song: song })) return false;
+  localStorage.myIds = JSON.stringify(myIds().concat(song.id).slice(-200));
+  return true;
+}
 
 var peer = null, retryTimer = null, openTimer = null, delay = 3000;
 // one pending retry at most: close and error can both fire for the same failure. Backs off to 30 s while the TV is off.
@@ -140,10 +149,11 @@ var tvState = null;
 // only your own songs get ✕ (and your place in line)
 function showQueue() {
   if (!tvState) return;
-  var me = $('#name').value.trim().toLowerCase();
-  $('#queue').innerHTML = (tvState.now ? '<div>🎶 Now: ' + esc(tvState.now.title) + '</div>' : 'Nothing playing') +
-    (tvState.queue || []).map(function (s, i) {
-      var mine = me && String(s.singer || '').trim().toLowerCase() === me;
+  var me = $('#name').value.trim().toLowerCase(), ids = myIds(), q = tvState.queue || [], nw = tvState.now;
+  $('#queue').innerHTML = (nw ? '<div>🎶 Now: ' + esc(nw.title) + (nw.singer ? ' — ' + esc(nw.singer) : '') + '</div>' :
+    tvState.held && q.length ? '<div>⏸ On hold <button id="resume">▶ Start</button></div>' : 'Nothing playing') +
+    q.map(function (s, i) {
+      var mine = (me && String(s.singer || '').trim().toLowerCase() === me) || ids.indexOf(s.id) >= 0;
       return '<div class="item"><span>' + (i + 1) + '. ' + esc(s.title) + (s.singer ? ' — ' + esc(s.singer) : '') + (mine ? ' <b>You\'re #' + (i + 1) + '</b>' : '') + '</span>' + (mine ? '<button data-rm="' + i + '">✕</button>' : '') + '</div>';
     }).join('');
 }
@@ -170,20 +180,27 @@ function onData(m) {
 }
 
 // party games: the TV runs the game, the phone shows the answer buttons
-var COLORS = ['#ff4fd8', '#18e0ff', '#ffd23f', '#5cff8a'], game = null;
+var COLORS = ['#ff4fd8', '#18e0ff', '#ffd23f', '#5cff8a'], game = null, clock = null;
 function onGame(m) {
   var box = $('#game');
+  // refused start / skip during the game: show the TV's reason
+  if (m.g === 'refused' || m.g === 'note') return $('#gmsg').textContent = m.msg || '';
+  $('#gmsg').textContent = '';
+  clearInterval(clock);
   if (m.g === 'guess') {
     game = { round: m.round, picked: -1 };
-    box.innerHTML = '<p><b>Round ' + esc(m.round) + ' — which song is playing?</b></p>' + (m.choices || []).map(function (t, i) {
+    var ends = Date.now() + (+m.ends || 0);
+    box.innerHTML = '<p><b>Round ' + esc(m.round) + ' — which song is playing?</b> <span id="gleft"></span></p>' + (m.choices || []).map(function (t, i) {
       return '<button data-g="' + i + '" style="background:' + COLORS[i] + '">' + esc(t) + '</button>';
     }).join('');
+    var tickc = function () { $('#gleft').textContent = '⏱ ' + Math.max(0, Math.ceil((ends - Date.now()) / 1000)) + ' s'; };
+    tickc(); clock = setInterval(tickc, 250);
     box.scrollIntoView({ block: 'center' });
   }
   if (m.g === 'reveal' && game && m.round === game.round) {
     Array.prototype.forEach.call(box.querySelectorAll('[data-g]'), function (b, i) {
-      b.disabled = true;
-      if (i === m.answer) b.textContent = '✓ ' + b.textContent; else if (i === game.picked) b.textContent = '✗ ' + b.textContent;
+      b.disabled = true; b.classList.remove('picked');
+      if (i === m.answer) { b.textContent = '✓ ' + b.textContent; b.classList.add('ok'); } else if (i === game.picked) b.textContent = '✗ ' + b.textContent;
     });
     box.insertAdjacentHTML('afterbegin', '<p>' + (game.picked === m.answer ? '🎉 You got it!' : game.picked < 0 ? '⏰ Too slow! It was ' + esc(m.title) : '😅 It was ' + esc(m.title)) + '</p>');
   }
@@ -196,7 +213,8 @@ function onGame(m) {
 $('#game').onclick = function (e) {
   var b = e.target.closest('[data-g]');
   if (!b || b.disabled || !game || game.picked >= 0) return;
-  if (!send({ t: 'game', g: 'answer', round: game.round, i: +b.dataset.g, name: $('#name').value.trim().slice(0, 40) })) return;
+  var n = myName(); if (!n) return;
+  if (!send({ t: 'game', g: 'answer', round: game.round, i: +b.dataset.g, name: n })) return;
   game.picked = +b.dataset.g;
   Array.prototype.forEach.call($('#game').querySelectorAll('[data-g]'), function (x) { x.disabled = true; });
   b.classList.add('picked');
@@ -220,7 +238,9 @@ $('#sform').onsubmit = function (e) {
   if (send({ t: 'search', q: q })) { lastQ = q; pending++; $('#results').innerHTML = '<p class="muted">Searching…</p>'; }
 };
 $('#results').onclick = function (e) { var b = e.target.closest('[data-i]'); if (b && !b.disabled && addSong(results[b.dataset.i])) { b.textContent = '✓ Added'; b.disabled = true; } };
-$('#queue').onclick = function (e) { var b = e.target.closest('[data-rm]'), s = b && tvState.queue[+b.dataset.rm]; if (s) { b.disabled = true; send({ t: 'remove', id: s.id, i: +b.dataset.rm }); } };
+$('#queue').onclick = function (e) {
+  if (e.target.id === 'resume') return send({ t: 'resume' });
+  var b = e.target.closest('[data-rm]'), s = b && tvState.queue[+b.dataset.rm]; if (s) { b.disabled = true; send({ t: 'remove', id: s.id, i: +b.dataset.rm }); } };
 $('#lform').onsubmit = function (e) {
   e.preventDefault();
   var m = $('#link').value.match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([\w-]{11})/);
