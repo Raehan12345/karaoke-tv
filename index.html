@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Karaoke TV</title>
+<style>
+  html { font-size: 1.1vw; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0d0b1a; color: #fff; font-family: system-ui, sans-serif; overflow: hidden; height: 100vh; }
+  #browse { display: grid; grid-template-columns: 1fr 22rem; gap: 2rem; padding: 2.5vw 3vw; height: 100vh; }
+  header { display: flex; gap: 1rem; align-items: center; margin-bottom: 1rem; }
+  h1 { margin: 0 1rem 0 0; font-size: 2.2rem; color: #ff4fd8; text-shadow: 0 0 1rem #ff4fd8aa; white-space: nowrap; }
+  input { font: inherit; padding: .7rem 1rem; border-radius: .6rem; border: .15rem solid #443d6b; background: #1b1733; color: #fff; flex: 1; }
+  .f { outline: none; transition: transform .1s; }
+  .f:focus { border-color: #ff4fd8 !important; box-shadow: 0 0 0 .25rem #ff4fd8; transform: scale(1.05); z-index: 1; }
+  button { font: inherit; color: #fff; background: #2a2450; border: .15rem solid transparent; border-radius: .6rem; padding: .7rem 1.2rem; cursor: pointer; }
+  #cats { display: flex; gap: .6rem; flex-wrap: wrap; margin-bottom: 1.2rem; }
+  #cats button { padding: .4rem 1rem; border-radius: 2rem; font-size: .95rem; }
+  #main { display: flex; flex-direction: column; min-height: 0; }
+  #results { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1.2rem; overflow-y: auto; padding: .5rem; min-height: 0; }
+  .card { padding: 0; text-align: left; overflow: hidden; background: #1b1733; }
+  .card img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; }
+  .card div { padding: .5rem .7rem; font-size: .9rem; height: 3.4rem; overflow: hidden; }
+  aside { background: #15122a; border-radius: 1rem; padding: 1rem; display: flex; flex-direction: column; min-height: 0; }
+  aside h2 { margin: .5rem 0; font-size: 1.3rem; }
+  #qr { text-align: center; font-size: .85rem; color: #aaa; }
+  #qr img { width: 9rem; height: 9rem; background: #fff; padding: .4rem; border-radius: .5rem; }
+  #queue { overflow-y: auto; display: flex; flex-direction: column; gap: .4rem; padding: .3rem; }
+  #queue button { text-align: left; font-size: .85rem; padding: .5rem .7rem; }
+  .muted { color: #8a84b0; }
+  #player { position: fixed; inset: 0; background: #000; display: none; z-index: 10; }
+  #player.on { display: block; }
+  #player.mini { inset: auto 2vw 2vw auto; width: 24vw; height: 13.5vw; border-radius: 1rem; overflow: hidden; box-shadow: 0 0 2rem #000; }
+  #player.mini #bar { display: none; }
+  #yt, #yt iframe { width: 100%; height: 100%; border: 0; }
+  #bar { position: absolute; left: 0; right: 0; bottom: 0; padding: 1rem 3vw; background: linear-gradient(transparent, #000c); font-size: 1rem; pointer-events: none; }
+  #toast { position: fixed; top: 2vw; left: 50%; transform: translateX(-50%); background: #ff4fd8; color: #000; padding: .7rem 1.5rem; border-radius: 2rem; font-weight: 600; z-index: 20; display: none; }
+</style>
+</head>
+<body>
+<div id="browse">
+  <div id="main">
+    <header>
+      <h1>🎤 Karaoke</h1>
+      <input id="q" class="f" placeholder="Search a song or artist…">
+      <button id="go" class="f">Search</button>
+      <button id="nowBtn" class="f" style="display:none">▶ Now playing</button>
+    </header>
+    <div id="cats"></div>
+    <div id="results"></div>
+  </div>
+  <aside>
+    <div id="qr"><img alt=""><div>Scan to add songs from your phone</div><div id="code"></div></div>
+    <h2>Queue</h2>
+    <div id="queue"></div>
+  </aside>
+</div>
+<div id="player"><div id="yt"></div><div id="bar"></div></div>
+<div id="toast"></div>
+
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+var $ = function (s) { return document.querySelector(s); };
+var esc = function (s) { return String(s).replace(/[&<>"']/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; }); };
+var queue = [], now = null, player = null, conns = [];
+
+// ---------- search: YouTube Data API if a free key is set, else public Invidious instances ----------
+var thumb = function (id) { return 'https://i.ytimg.com/vi/' + id + '/mqdefault.jpg'; };
+function timeout(ms) { return new Promise(function (_, rej) { setTimeout(function () { rej(new Error('timeout')); }, ms); }); }
+
+async function search(q) {
+  q = /karaoke/i.test(q) ? q : q + ' karaoke';
+  var key = localStorage.ytKey;
+  if (key) {
+    var r = await fetch('https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&maxResults=24&q=' + encodeURIComponent(q) + '&key=' + encodeURIComponent(key));
+    if (!r.ok) throw new Error('YouTube API error ' + r.status + ' (check your key)');
+    return (await r.json()).items.map(function (i) { return { id: i.id.videoId, title: i.snippet.title.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&') }; });
+  }
+  // shortcut: public Invidious instances come and go; add a free YouTube API key (phone remote > settings) for reliable search
+  var list = await fetch('https://api.invidious.io/instances.json?sort_by=health').then(function (r) { return r.json(); });
+  var hosts = list.filter(function (x) { return x[1].type === 'https' && x[1].api && x[1].cors; }).map(function (x) { return x[0]; });
+  for (var i = 0; i < hosts.length; i++) {
+    try {
+      var res = await Promise.race([fetch('https://' + hosts[i] + '/api/v1/search?type=video&q=' + encodeURIComponent(q)), timeout(6000)]);
+      if (!res.ok) continue;
+      var items = (await res.json()).filter(function (v) { return v.type === 'video'; });
+      if (items.length) return items.slice(0, 24).map(function (v) { return { id: v.videoId, title: v.title }; });
+    } catch (e) { /* try next instance */ }
+  }
+  throw new Error('Search unavailable right now. Add a free YouTube API key from the phone remote, or paste YouTube links there.');
+}
+
+// ---------- queue + player ----------
+function add(song) {
+  queue.push(song);
+  toast('Added: ' + song.title);
+  if (!now) next(); else render();
+}
+function next() {
+  now = queue.shift() || null;
+  if (now && player && player.loadVideoById) player.loadVideoById(now.id);
+  if (!now && player && player.stopVideo) player.stopVideo();
+  $('#player').className = now ? 'on' : '';
+  render();
+}
+function onYouTubeIframeAPIReady() {
+  player = new YT.Player('yt', {
+    playerVars: { autoplay: 1, controls: 0, rel: 0, playsinline: 1, iv_load_policy: 3 },
+    events: {
+      onReady: function () { if (now) player.loadVideoById(now.id); },
+      onStateChange: function (e) { if (e.data === 0) next(); },
+      onError: function () { toast('That video can’t play on TV — skipping'); next(); }
+    }
+  });
+}
+function playPause() { if (player && player.getPlayerState) player.getPlayerState() === 1 ? player.pauseVideo() : player.playVideo(); }
+// called by the Android app on Back, and by the TV browser's back key. true = handled.
+function tvBack() {
+  var p = $('#player');
+  if (p.className === 'on') { p.className = 'on mini'; focusFirst(); render(); return true; }
+  return false;
+}
+
+function render() {
+  $('#nowBtn').style.display = now ? '' : 'none';
+  $('#bar').innerHTML = now ? '<b>' + esc(now.title) + '</b>' + (now.singer ? ' — 🎤 ' + esc(now.singer) : '') +
+    '<br><span class="muted">' + (queue[0] ? 'Up next: ' + esc(queue[0].title) + (queue[0].singer ? ' (' + esc(queue[0].singer) + ')' : '') : 'Queue is empty') +
+    ' · OK = pause · ▶ = skip · Back = browse</span>' : '';
+  $('#queue').innerHTML = (now ? '<div>🎶 ' + esc(now.title) + '</div>' : '<div class="muted">Pick a song to start</div>') +
+    queue.map(function (s, i) { return '<button class="f" data-rm="' + i + '">' + (i + 1) + '. ' + esc(s.title) + (s.singer ? ' — ' + esc(s.singer) : '') + ' ✕</button>'; }).join('');
+  var state = { t: 'state', now: now, queue: queue };
+  conns.forEach(function (c) { if (c.open) c.send(state); });
+}
+function showResults(list) {
+  $('#results').innerHTML = list.map(function (s, i) {
+    return '<button class="f card" data-i="' + i + '"><img src="' + thumb(s.id) + '" alt=""><div>' + esc(s.title) + '</div></button>';
+  }).join('');
+  $('#results').onclick = function (e) { var b = e.target.closest('[data-i]'); if (b) add(list[b.dataset.i]); };
+}
+async function doSearch(q) {
+  $('#results').innerHTML = '<p class="muted">Searching…</p>';
+  try { showResults(await search(q)); } catch (e) { $('#results').innerHTML = '<p>' + esc(e.message) + '</p>'; }
+}
+function toast(msg) { var t = $('#toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(t.h); t.h = setTimeout(function () { t.style.display = 'none'; }, 3000); }
+
+// ---------- remote-control (D-pad) navigation ----------
+function focusFirst() { var e = document.querySelector('#results .f') || $('#q'); e.focus(); }
+function move(dir) {
+  var cur = document.activeElement;
+  var els = Array.prototype.filter.call(document.querySelectorAll('#browse .f'), function (e) { return e.offsetParent && e !== cur; });
+  if (!cur || !cur.classList.contains('f')) return els[0] && els[0].focus();
+  var a = cur.getBoundingClientRect(), ax = a.left + a.width / 2, ay = a.top + a.height / 2, best = null, bd = Infinity;
+  els.forEach(function (e) {
+    var b = e.getBoundingClientRect(), dx = b.left + b.width / 2 - ax, dy = b.top + b.height / 2 - ay;
+    var main = { left: -dx, right: dx, up: -dy, down: dy }[dir], cross = (dir === 'left' || dir === 'right') ? Math.abs(dy) : Math.abs(dx);
+    if (main > 1 && main + cross * 2 < bd) { bd = main + cross * 2; best = e; }
+  });
+  if (best) { best.focus(); best.scrollIntoView({ block: 'nearest' }); }
+}
+var DIRS = { 37: 'left', 38: 'up', 39: 'right', 40: 'down' };
+document.addEventListener('keydown', function (e) {
+  var k = e.keyCode, full = $('#player').className === 'on';
+  if (k === 10009 || k === 461 || k === 27 || (k === 8 && e.target.tagName !== 'INPUT')) { if (tvBack()) e.preventDefault(); return; } // Tizen / webOS / Esc / Backspace
+  if (k === 415 || k === 19 || k === 179) { playPause(); return; } // media play/pause keys
+  if (full) { if (k === 13) playPause(); if (k === 39 || k === 417) next(); e.preventDefault(); return; }
+  if (DIRS[k]) {
+    if (e.target.tagName === 'INPUT' && (k === 37 || k === 39)) return; // let the caret move
+    e.preventDefault(); move(DIRS[k]);
+  }
+  if (k === 13 && e.target.id === 'q') doSearch($('#q').value);
+});
+$('#go').onclick = function () { doSearch($('#q').value); };
+$('#nowBtn').onclick = function () { $('#player').className = 'on'; };
+$('#queue').onclick = function (e) { var b = e.target.closest('[data-rm]'); if (b) { queue.splice(+b.dataset.rm, 1); render(); $('#q').focus(); } };
+var CATS = ['Top Hits', 'Pop', '80s', '90s', '2000s', 'Rock', 'Disney', 'Musicals', 'Duets', 'R&B', 'Country', 'Hip Hop', 'Bollywood', 'K-Pop', 'Latin', 'Christmas'];
+$('#cats').innerHTML = CATS.map(function (c) { return '<button class="f">' + esc(c) + '</button>'; }).join('');
+$('#cats').onclick = function (e) { if (e.target.tagName === 'BUTTON') doSearch(e.target.textContent + ' karaoke songs'); };
+
+// ---------- phone remote: TV hosts a PeerJS (free WebRTC broker) id, phone connects via QR ----------
+function startPeer() {
+  if (!window.Peer) return $('#code').textContent = 'Phone remote unavailable';
+  var id = localStorage.peerId || (localStorage.peerId = 'karaoke-tv-' + Math.random().toString(36).slice(2, 8));
+  var peer = new Peer(id);
+  peer.on('open', function () {
+    var url = location.href.replace(/[^/]*([?#].*)?$/, '') + 'remote.html#' + id;
+    $('#qr img').src = 'https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=' + encodeURIComponent(url);
+    $('#code').textContent = 'Code: ' + id.slice(11);
+  });
+  peer.on('error', function (e) { if (e.type === 'unavailable-id') { delete localStorage.peerId; peer.destroy(); startPeer(); } });
+  peer.on('disconnected', function () { peer.reconnect(); });
+  peer.on('connection', function (c) {
+    conns.push(c);
+    c.on('open', function () { render(); });
+    c.on('close', function () { conns = conns.filter(function (x) { return x !== c; }); });
+    c.on('data', async function (m) {
+      if (m.t === 'add' && /^[\w-]{11}$/.test(m.song.id)) add({ id: m.song.id, title: String(m.song.title).slice(0, 150), singer: String(m.song.singer || '').slice(0, 40) });
+      if (m.t === 'skip') next();
+      if (m.t === 'pause') playPause();
+      if (m.t === 'remove') { queue.splice(m.i, 1); render(); }
+      if (m.t === 'key') { if (m.key) localStorage.ytKey = m.key; else delete localStorage.ytKey; toast('Search settings saved'); }
+      if (m.t === 'search') { try { c.send({ t: 'results', list: await search(m.q) }); } catch (e) { c.send({ t: 'results', list: [], error: e.message }); } }
+    });
+  });
+}
+
+var s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; document.head.appendChild(s);
+startPeer(); render(); doSearch('top karaoke hits'); $('#q').focus();
+</script>
+</body>
+</html>

@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Karaoke Remote</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 1rem; background: #0d0b1a; color: #fff; font: 16px system-ui, sans-serif; }
+  h1 { color: #ff4fd8; font-size: 1.5rem; margin: 0 0 .5rem; }
+  h2 { font-size: 1.1rem; margin: 1.4rem 0 .5rem; }
+  .row { display: flex; gap: .5rem; margin: .5rem 0; }
+  input { flex: 1; min-width: 0; font: inherit; padding: .7rem; border-radius: .5rem; border: 1px solid #443d6b; background: #1b1733; color: #fff; }
+  button { font: inherit; color: #fff; background: #2a2450; border: 0; border-radius: .5rem; padding: .7rem 1rem; }
+  button.big { flex: 1; padding: 1rem; font-size: 1.2rem; background: #ff4fd8; color: #000; font-weight: 700; }
+  .item { display: flex; gap: .6rem; align-items: center; padding: .4rem 0; border-bottom: 1px solid #221d40; }
+  .item img { width: 96px; border-radius: .3rem; }
+  .item span { flex: 1; font-size: .9rem; }
+  .muted { color: #8a84b0; font-size: .9rem; }
+  details { margin-top: 2rem; }
+</style>
+</head>
+<body>
+<h1>🎤 Karaoke Remote</h1>
+<div id="status" class="muted">Connecting to TV…</div>
+
+<div class="row"><button class="big" id="pause">⏯ Pause</button><button class="big" id="skip">⏭ Skip</button></div>
+
+<h2>Your name</h2>
+<div class="row"><input id="name" placeholder="Shown on the TV when it's your turn"></div>
+
+<h2>Search</h2>
+<form class="row" id="sform"><input id="q" placeholder="Song or artist" enterkeyhint="search"><button>Search</button></form>
+<div id="results"></div>
+
+<h2>Or paste a YouTube link</h2>
+<form class="row" id="lform"><input id="link" placeholder="https://youtu.be/…"><button>Add</button></form>
+<div class="muted">Tip: in the YouTube app, find a karaoke video → Share → Copy link.</div>
+
+<h2>Queue</h2>
+<div id="queue" class="muted">—</div>
+
+<details>
+  <summary>Settings</summary>
+  <p class="muted">Optional: a free YouTube Data API key makes search reliable (100 searches/day free, no card needed). Leave blank to use free public servers.</p>
+  <form class="row" id="kform"><input id="key" placeholder="AIza…"><button>Save on TV</button></form>
+</details>
+
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+var $ = function (s) { return document.querySelector(s); };
+var esc = function (s) { return String(s).replace(/[&<>"']/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; }); };
+var tvId = location.hash.slice(1), conn = null, results = [];
+$('#name').value = localStorage.singer || '';
+$('#name').oninput = function () { localStorage.singer = this.value; };
+
+function send(m) { if (conn && conn.open) conn.send(m); else $('#status').textContent = 'Not connected — reopen the QR link'; }
+function addSong(song) { song.singer = $('#name').value; send({ t: 'add', song: song }); }
+
+function connect() {
+  if (!tvId) return $('#status').textContent = 'Scan the QR code on the TV to connect.';
+  var peer = new Peer();
+  peer.on('open', function () {
+    conn = peer.connect(tvId, { reliable: true });
+    conn.on('open', function () { $('#status').textContent = '✅ Connected to TV'; });
+    conn.on('close', function () { $('#status').textContent = 'Disconnected — retrying…'; setTimeout(function () { peer.destroy(); connect(); }, 2000); });
+    conn.on('data', function (m) {
+      if (m.t === 'state') {
+        $('#queue').innerHTML = (m.now ? '<div>🎶 Now: ' + esc(m.now.title) + '</div>' : 'Nothing playing') +
+          m.queue.map(function (s, i) { return '<div class="item"><span>' + (i + 1) + '. ' + esc(s.title) + (s.singer ? ' — ' + esc(s.singer) : '') + '</span><button data-rm="' + i + '">✕</button></div>'; }).join('');
+      }
+      if (m.t === 'results') {
+        results = m.list;
+        $('#results').innerHTML = m.error ? '<p>' + esc(m.error) + '</p>' : results.map(function (s, i) {
+          return '<div class="item"><img src="https://i.ytimg.com/vi/' + s.id + '/mqdefault.jpg" alt=""><span>' + esc(s.title) + '</span><button data-i="' + i + '">+ Add</button></div>';
+        }).join('');
+      }
+    });
+  });
+  peer.on('error', function (e) { $('#status').textContent = 'Can’t reach TV (' + e.type + '). Is the TV app open?'; });
+}
+
+$('#sform').onsubmit = function (e) { e.preventDefault(); $('#results').innerHTML = '<p class="muted">Searching…</p>'; send({ t: 'search', q: $('#q').value }); };
+$('#results').onclick = function (e) { var b = e.target.closest('[data-i]'); if (b) { addSong(results[b.dataset.i]); b.textContent = '✓ Added'; b.disabled = true; } };
+$('#queue').onclick = function (e) { var b = e.target.closest('[data-rm]'); if (b) send({ t: 'remove', i: +b.dataset.rm }); };
+$('#lform').onsubmit = async function (e) {
+  e.preventDefault();
+  var m = $('#link').value.match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([\w-]{11})/);
+  if (!m) return alert('That doesn’t look like a YouTube link');
+  var title = 'YouTube video';
+  try { title = (await fetch('https://noembed.com/embed?url=https://www.youtube.com/watch?v=' + m[1]).then(function (r) { return r.json(); })).title || title; } catch (err) {}
+  addSong({ id: m[1], title: title });
+  $('#link').value = '';
+};
+$('#kform').onsubmit = function (e) { e.preventDefault(); send({ t: 'key', key: $('#key').value.trim() }); };
+$('#pause').onclick = function () { send({ t: 'pause' }); };
+$('#skip').onclick = function () { send({ t: 'skip' }); };
+connect();
+</script>
+</body>
+</html>
