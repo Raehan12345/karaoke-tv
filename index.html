@@ -20,7 +20,7 @@
   #main { display: flex; flex-direction: column; min-height: 0; }
   #results { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1.2rem; overflow-y: auto; padding: .5rem; min-height: 0; }
   .card { padding: 0; text-align: left; overflow: hidden; background: #1b1733; }
-  .card img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; }
+  .card img { width: 100%; height: 9.3vw; object-fit: cover; display: block; }
   .card div { padding: .5rem .7rem; font-size: .9rem; height: 3.4rem; overflow: hidden; }
   aside { background: #15122a; border-radius: 1rem; padding: 1rem; display: flex; flex-direction: column; min-height: 0; }
   aside h2 { margin: .5rem 0; font-size: 1.3rem; }
@@ -69,26 +69,32 @@ var queue = [], now = null, player = null, conns = [];
 var thumb = function (id) { return 'https://i.ytimg.com/vi/' + id + '/mqdefault.jpg'; };
 function timeout(ms) { return new Promise(function (_, rej) { setTimeout(function () { rej(new Error('timeout')); }, ms); }); }
 
-async function search(q) {
+// written without async/await so older TV browsers (Philips Saphi / Titan OS) can run it
+function json(r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }
+function search(q) {
   q = /karaoke/i.test(q) ? q : q + ' karaoke';
   var key = localStorage.ytKey;
   if (key) {
-    var r = await fetch('https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&maxResults=24&q=' + encodeURIComponent(q) + '&key=' + encodeURIComponent(key));
-    if (!r.ok) throw new Error('YouTube API error ' + r.status + ' (check your key)');
-    return (await r.json()).items.map(function (i) { return { id: i.id.videoId, title: i.snippet.title.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&') }; });
+    return fetch('https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&maxResults=24&q=' + encodeURIComponent(q) + '&key=' + encodeURIComponent(key))
+      .then(json, null).catch(function () { throw new Error('YouTube search failed (check your API key in phone remote > Settings)'); })
+      .then(function (d) { return d.items.map(function (i) { return { id: i.id.videoId, title: i.snippet.title.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&') }; }); });
   }
   // shortcut: public Invidious instances come and go; add a free YouTube API key (phone remote > settings) for reliable search
-  var list = await fetch('https://api.invidious.io/instances.json?sort_by=health').then(function (r) { return r.json(); });
-  var hosts = list.filter(function (x) { return x[1].type === 'https' && x[1].api && x[1].cors; }).map(function (x) { return x[0]; });
-  for (var i = 0; i < hosts.length; i++) {
-    try {
-      var res = await Promise.race([fetch('https://' + hosts[i] + '/api/v1/search?type=video&q=' + encodeURIComponent(q)), timeout(6000)]);
-      if (!res.ok) continue;
-      var items = (await res.json()).filter(function (v) { return v.type === 'video'; });
-      if (items.length) return items.slice(0, 24).map(function (v) { return { id: v.videoId, title: v.title }; });
-    } catch (e) { /* try next instance */ }
-  }
-  throw new Error('Search unavailable right now. Add a free YouTube API key from the phone remote, or paste YouTube links there.');
+  return fetch('https://api.invidious.io/instances.json?sort_by=health').then(json).then(function (list) {
+    var hosts = list.filter(function (x) { return x[1].type === 'https' && x[1].api && x[1].cors; }).map(function (x) { return x[0]; });
+    function tryHost(i) {
+      if (i >= hosts.length) return Promise.reject(0);
+      return Promise.race([fetch('https://' + hosts[i] + '/api/v1/search?type=video&q=' + encodeURIComponent(q)).then(json), timeout(6000)])
+        .then(function (items) {
+          items = items.filter(function (v) { return v.type === 'video'; });
+          if (!items.length) throw 0;
+          return items.slice(0, 24).map(function (v) { return { id: v.videoId, title: v.title }; });
+        })
+        .catch(function () { return null; })
+        .then(function (r) { return r || tryHost(i + 1); });
+    }
+    return tryHost(0);
+  }).catch(function () { throw new Error('Search unavailable right now. Add a free YouTube API key from the phone remote, or paste YouTube links there.'); });
 }
 
 // ---------- queue + player ----------
@@ -138,9 +144,9 @@ function showResults(list) {
   }).join('');
   $('#results').onclick = function (e) { var b = e.target.closest('[data-i]'); if (b) add(list[b.dataset.i]); };
 }
-async function doSearch(q) {
+function doSearch(q) {
   $('#results').innerHTML = '<p class="muted">Searching…</p>';
-  try { showResults(await search(q)); } catch (e) { $('#results').innerHTML = '<p>' + esc(e.message) + '</p>'; }
+  search(q).then(showResults, function (e) { $('#results').innerHTML = '<p>' + esc(e.message) + '</p>'; });
 }
 function toast(msg) { var t = $('#toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(t.h); t.h = setTimeout(function () { t.style.display = 'none'; }, 3000); }
 
@@ -193,13 +199,13 @@ function startPeer() {
     conns.push(c);
     c.on('open', function () { render(); });
     c.on('close', function () { conns = conns.filter(function (x) { return x !== c; }); });
-    c.on('data', async function (m) {
+    c.on('data', function (m) {
       if (m.t === 'add' && /^[\w-]{11}$/.test(m.song.id)) add({ id: m.song.id, title: String(m.song.title).slice(0, 150), singer: String(m.song.singer || '').slice(0, 40) });
       if (m.t === 'skip') next();
       if (m.t === 'pause') playPause();
       if (m.t === 'remove') { queue.splice(m.i, 1); render(); }
       if (m.t === 'key') { if (m.key) localStorage.ytKey = m.key; else delete localStorage.ytKey; toast('Search settings saved'); }
-      if (m.t === 'search') { try { c.send({ t: 'results', list: await search(m.q) }); } catch (e) { c.send({ t: 'results', list: [], error: e.message }); } }
+      if (m.t === 'search') search(m.q).then(function (list) { c.send({ t: 'results', list: list }); }, function (e) { c.send({ t: 'results', list: [], error: e.message }); });
     });
   });
 }

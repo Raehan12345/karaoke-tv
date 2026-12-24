@@ -6,7 +6,8 @@ const { chromium } = require('playwright');
   await p.route('**/*', r => {
     const u = r.request().url();
     if (u.startsWith('file:')) return r.continue();
-    if (u.includes('instances.json')) return r.fulfill({ json: [['inv.test', { type: 'https', api: true, cors: true }]], headers: { 'access-control-allow-origin': '*' } });
+    if (u.includes('instances.json')) return r.fulfill({ json: [['bad.test', { type: 'https', api: true, cors: true }], ['inv.test', { type: 'https', api: true, cors: true }]], headers: { 'access-control-allow-origin': '*' } });
+    if (u.includes('bad.test')) return r.fulfill({ status: 500, body: 'down' });
     if (u.includes('inv.test/api/v1/search')) return r.fulfill({ json: Array.from({ length: 8 }, (_, i) => ({ type: 'video', videoId: 'abcdefghij' + i, title: 'Song ' + i + ' karaoke' })), headers: { 'access-control-allow-origin': '*' } });
     return r.fulfill({ body: '' }); // block YT / peerjs / images
   });
