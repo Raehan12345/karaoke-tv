@@ -10,6 +10,11 @@ on:
   schedule:
     - cron: '17 3 * * 1'
   workflow_dispatch:
+    inputs:
+      genres_only:
+        description: Only refresh artist genres (minutes, not hours)
+        type: boolean
+        default: false
 permissions:
   contents: write
   pages: write
@@ -30,7 +35,7 @@ jobs:
           if [ "${{ github.event_name }}" = push ] && git fetch -q origin "$GITHUB_REF_NAME" && git cat-file -e FETCH_HEAD:catalog.json 2>/dev/null; then echo "catalog already built"; exit 0; fi
           pip install -U yt-dlp
           python3 build_catalog.py --selftest
-          python3 build_catalog.py
+          if [ "${{ inputs.genres_only }}" = true ]; then python3 build_catalog.py --genres-only; else python3 build_catalog.py; fi
           git config user.name github-actions
           git config user.email github-actions@users.noreply.github.com
           git add catalog.json

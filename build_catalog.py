@@ -39,7 +39,7 @@ GENRES = [  # first matching MusicBrainz tag wins, checked in this order
     ('musical', 'Musicals & Movies'), ('soundtrack', 'Musicals & Movies'), ('show tunes', 'Musicals & Movies'),
     ('metal', 'Rock'), ('punk', 'Rock'), ('rock', 'Rock'), ('disco', 'Dance'), ('dance', 'Dance'),
     ('electronic', 'Dance'), ('house', 'Dance'), ('jazz', 'Jazz'), ('blues', 'Jazz'), ('reggae', 'Reggae'),
-    ('folk', 'Folk'), ('pop', 'Pop'),
+    ('folk', 'Folk'), ('singer/songwriter', 'Folk'), ('alternative', 'Rock'), ('pop', 'Pop'),
 ]
 # MusicBrainz asks for a contact URL in the User-Agent; GitHub Actions sets GITHUB_REPOSITORY
 UA = 'KaraokeTV-catalog/1.1 ( https://github.com/%s )' % os.environ.get('GITHUB_REPOSITORY', 'karaoke-tv')
@@ -95,7 +95,48 @@ def lead_artist(artist):
     return re.split(r'(?i)\s+(?:feat\.?|ft\.?|featuring)\s+', artist)[0].strip()
 
 
+def map_genre(text):
+    """'Hip-Hop/Rap' -> 'Hip Hop'; '' if none of our genres match"""
+    text = text.lower()
+    for key, name in GENRES:
+        if key in text:
+            return name
+    return ''
+
+
+def genre_itunes(artist):
+    """Genre from Apple's free iTunes Search API (no key; ~20 requests/minute). '' unknown, None unreachable."""
+    name = lead_artist(artist)
+    url = 'https://itunes.apple.com/search?entity=musicArtist&limit=1&term=' + urllib.parse.quote(name)
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': UA}), timeout=20) as r:
+                hits = json.load(r).get('results', [])
+            break
+        except urllib.error.HTTPError as e:
+            if e.code not in (403, 429, 500, 502, 503, 504):
+                return None
+            time.sleep(20 * (attempt + 1))  # rate limited: back off
+        except Exception:
+            return None
+    else:
+        return None
+    norm = lambda x: re.sub(r'\W+', '', x.lower())
+    if not hits or norm(hits[0].get('artistName', '')) != norm(name):  # a different artist with a similar name
+        return ''
+    return map_genre(hits[0].get('primaryGenreName', ''))
+
+
 def genre_of(artist):
+    """iTunes first (reliable from GitHub's runners), MusicBrainz as backup. '' unknown, None if neither answered."""
+    g = genre_itunes(artist)
+    if g:
+        return g
+    m = genre_mb(artist)
+    return g if m is None else m  # '' from iTunes still counts as an answer
+
+
+def genre_mb(artist):
     """Genre name, '' if MusicBrainz knows none, None if MusicBrainz could not be reached."""
     q = 'artist:"%s"' % re.sub(r'(["\\])', r'\\\1', lead_artist(artist))
     url = 'https://musicbrainz.org/ws/2/artist/?fmt=json&limit=1&query=' + urllib.parse.quote(q)
@@ -118,9 +159,8 @@ def genre_of(artist):
         return ''
     tags = [t['name'].lower() for t in sorted(hits[0].get('tags', []), key=lambda t: -t.get('count', 0))]
     for tag in tags:
-        for key, name in GENRES:
-            if key in tag:
-                return name
+        if map_genre(tag):
+            return map_genre(tag)
     return ''
 
 
@@ -187,7 +227,7 @@ def add_genres(songs, cache):
         if g is None and fails < 10:  # MusicBrainz down / refusing this runner: stop asking after 10 failures in a row
             g = genre_of(artist)
             fails = fails + 1 if g is None else 0
-            time.sleep(1.1)
+            time.sleep(3.1)  # iTunes allows ~20 requests a minute
         if g:
             genres[artist] = g
     return genres
@@ -272,6 +312,7 @@ def selftest():
         ('張學友/鄺美雲-我的心只有你沒有他', ('張學友/鄺美雲', '我的心只有你沒有他')),
         ('AC/DC - 背叛', ('AC/DC', '背叛')),
     ]
+    assert map_genre('Hip-Hop/Rap') == 'Hip Hop' and map_genre('R&B/Soul') == 'R&B' and map_genre('Alternative') == 'Rock' and map_genre('Pop') == 'Pop' and map_genre('Spoken Word') == ''
     g = add_genres([['a', 'IU', 'x', 'Korean'], ['b', 'IU', 'y', 'Korean'], ['c', 'Adele', 'z', 'English']], {'adele': 'Pop'})
     assert g == {'iu': 'K-Pop', 'adele': 'Pop'}, g
     for title, want in cases:
@@ -293,4 +334,14 @@ def selftest():
 
 
 if __name__ == '__main__':
-    selftest() if '--selftest' in sys.argv else main()
+    if '--selftest' in sys.argv:
+        selftest()
+    elif '--genres-only' in sys.argv:  # refresh genres of the existing catalog.json without re-reading YouTube
+        cat = json.load(open('catalog.json', encoding='utf-8'))
+        cat['genres'] = add_genres(cat['songs'], cat.get('genres', {}))
+        with open('catalog.json.tmp', 'w', encoding='utf-8') as f:
+            json.dump(cat, f, ensure_ascii=False, separators=(',', ':'))
+        os.replace('catalog.json.tmp', 'catalog.json')
+        print('genres:', len(cat['genres']))
+    else:
+        main()
