@@ -263,7 +263,8 @@ $('#mic').onclick = function () {
   if (!conn || !conn.open) return $('#status').textContent = 'Connect to the TV first.';
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return $('#status').textContent = 'This browser can’t share the mic — open this page in Chrome or Safari (not an in-app browser).';
   $('#mic').disabled = true; // the permission prompt can take a while: no double start
-  navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1, latency: 0 } }).then(function (st) {
+  // no phone-call processing: it chops and pumps singing, and can't cancel the TV speakers anyway
+  navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1, latency: 0 } }).then(function (st) {
     $('#mic').disabled = false;
     micStream = st;
     st.getAudioTracks().forEach(function (t) { t.onended = stopMic; }); // iOS ends the mic when you switch apps
@@ -279,9 +280,14 @@ function sendFx() { if (conn && conn.open) conn.send({ t: 'micfx', fx: micFx });
 $('#micfx').onclick = function (e) { var b = e.target.closest('[data-fx]'); if (b) { micFx = localStorage.micfx = b.dataset.fx; fxUI(); sendFx(); } };
 fxUI();
 function sendVol() { if (conn && conn.open) conn.send({ t: 'micvol', v: $('#micvol').value / 100 }); }
+function musicSdp(sdp) { // Opus in music mode: 128 kbps, no silence-skipping (it chops held notes), loss repair on
+  return sdp.replace(/a=fmtp:(\d+) (.*useinbandfec.*)/g, function (l, pt, p) {
+    return 'a=fmtp:' + pt + ' ' + p.replace(/;?(maxaveragebitrate|usedtx|stereo|cbr)=\d+/g, '') + ';maxaveragebitrate=128000;usedtx=0;stereo=0';
+  });
+}
 function startCall() {
   dropCall();
-  var c = micCall = peer.call(tvId, micStream);
+  var c = micCall = peer.call(tvId, micStream, { sdpTransform: musicSdp });
   if (!c) return; // PeerJS returns nothing while it is re-registering; the next reconnect calls again
   c.on('close', function () { if (c === micCall) { micCall = null; if (conn && conn.open) stopMic(); } }); // TV hung up
   c.on('error', function () {});

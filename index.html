@@ -139,8 +139,13 @@ function simp(str) { return str.replace(/[\u3400-\u9fff]/g, function (c) { retur
 function stored(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
 function store(k, v) { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch (e) { /* not saved */ } return v; }
 function micUI() { var n = Object.keys(mics).length; $('#mics').textContent = n + ' phone mic' + (n > 1 ? 's' : '') + ' live'; $('#mics').style.display = n ? 'block' : 'none'; }
-// ask the browser to play mic audio as soon as it arrives instead of buffering it
-function lowLatency(pc) { try { pc.getReceivers().forEach(function (r) { r.jitterBufferTarget = 0; r.playoutDelayHint = 0; }); } catch (e) { /* older browsers: default buffering */ } }
+// a small 50 ms buffer: zero made Wi-Fi hiccups sound crackly/robotic; this stays well under what a singer notices
+function lowLatency(pc) { try { pc.getReceivers().forEach(function (r) { r.jitterBufferTarget = 50; r.playoutDelayHint = 0.05; }); } catch (e) { /* older browsers: default buffering */ } }
+function musicSdp(sdp) { // Opus in music mode: 128 kbps, no silence-skipping (it chops held notes), loss repair on
+  return sdp.replace(/a=fmtp:(\d+) (.*useinbandfec.*)/g, function (l, pt, p) {
+    return 'a=fmtp:' + pt + ' ' + p.replace(/;?(maxaveragebitrate|usedtx|stereo|cbr)=\d+/g, '') + ';maxaveragebitrate=128000;usedtx=0;stereo=0';
+  });
+}
 // ---------- party stats (tonight only) ----------
 var partyStats = { singers: Object.create(null), cheers: Object.create(null), songs: 0, champions: [] };
 function topKeys(obj, n) { return Object.keys(obj).sort(function (a, b) { return obj[b] - obj[a]; }).slice(0, n); }
@@ -177,6 +182,16 @@ function micChain(a, st) {
   } catch (e) { unchain(a); }
 }
 function unchain(a) { if (a.fx) { for (var k in a.fx) { try { a.fx[k].disconnect(); } catch (e) { /* gone */ } } } a.fx = null; a.muted = false; }
+// Android app sent to the background (Home, input switch): silence everything; OK resumes the song
+function tvPause() {
+  if (player && player.pauseVideo) player.pauseVideo();
+  if (actx) actx.suspend();
+  for (var k in mics) if (mics[k] && mics[k].pause) mics[k].pause();
+}
+function tvResume() {
+  if (actx) actx.resume();
+  for (var k in mics) if (mics[k] && mics[k].play) { var r = mics[k].play(); if (r && r.catch) r.catch(function () { /* needs a key press */ }); }
+}
 function applyMic(id) {
   var a = mics[id], p = micPrefs[id] || {};
   if (!a) return;
@@ -316,14 +331,20 @@ function start() {
 }
 var startedAt = 0, barT;
 function peek() { $('#bar').style.opacity = 1; clearTimeout(barT); barT = setTimeout(function () { $('#bar').style.opacity = 0; }, 5000); } // bar would cover the lyrics
+var fails = 0, WHY = { 2: 'bad link', 5: 'this TV can’t play the video format', 100: 'video removed', 101: 'owner blocks TV play', 150: 'owner blocks TV play', 152: 'YouTube blocked this player', 153: 'YouTube blocked this player' };
+function vidFail(code) { // say why (the code tells us what to fix); 3 in a row = something is wrong with this TV, not the songs: stop, don't eat the queue
+  var why = (WHY[code] || 'error') + ' (code ' + code + ')';
+  if (++fails >= 3) { fails = 0; hold(); toast('Videos won’t play on this TV: ' + why + '. Queue kept — tell the app maker this code.'); return; }
+  toast('Can’t play this one: ' + why + ' — skipping'); next();
+}
 function onYouTubeIframeAPIReady() {
   player = new YT.Player('yt', {
     playerVars: { autoplay: 1, controls: 0, rel: 0, playsinline: 1, iv_load_policy: 3, disablekb: 1, fs: 0, origin: /^http/.test(location.protocol) ? location.origin : undefined },
     events: {
       onReady: function () { if (now && !$('#splash').className) player.loadVideoById(now.id); },
       // during the splash the next song isn't loaded yet: a late event from the old video must not skip it
-      onStateChange: function (e) { if (e.data === 0 && !$('#splash').className && !gameOn()) next(); },
-      onError: function () { if (gameOn()) { safe(function () { Games.error && Games.error(); }); return; } if ($('#splash').className) return; toast('That video can’t play on TV — skipping'); next(); } // 100/101/150/153: not found / not embeddable
+      onStateChange: function (e) { if (e.data === 1) fails = 0; if (e.data === 0 && !$('#splash').className && !gameOn()) next(); },
+      onError: function (e) { if (gameOn()) { safe(function () { Games.error && Games.error(); }); return; } if ($('#splash').className) return; vidFail(e && e.data); } // 100/101/150/153: not found / not embeddable
     }
   });
 }
@@ -394,7 +415,7 @@ function showArtists() {
   }).join('');
   $('#results').onclick = function (e) {
     var b = e.target.closest('[data-a]'), name = b && arts[b.dataset.a].name;
-    if (name) { setView(function () { showResults(cat.songs.filter(function (s) { return s.artist.toLowerCase() === name.toLowerCase(); })); }, name); focusFirst(); }
+    if (name) { setView(function () { showResults(cat.songs.filter(function (s) { return s.artist.toLowerCase() === name.toLowerCase(); }).slice(0, 200)); }, name); focusFirst(); }
   };
 }
 function showGenre(g) {
@@ -507,8 +528,13 @@ function newCode() { var a = 'abcdefghjkmnpqrstuvwxyz23456789', c = ''; for (var
 function startPeer() {
   if (!window.Peer) { $('#code').textContent = 'Phone remote unavailable'; return setTimeout(function () { loadPeer(startPeer); }, 30000); }
   var id = stored('peerId') || store('peerId', 'karaoke-tv-' + newCode());
-  var peer = new Peer(id), dead = false;
+  var peer = new Peer(id), dead = false, retryT = null, wait = 1000;
   function retry() { try { if (!dead && peer.disconnected && !peer.destroyed) peer.reconnect(); } catch (e) { /* next error retries */ } }
+  function later(fn) { // one pending retry at a time, backing off to 30 s: a long Wi-Fi outage must not flood an old TV CPU
+    if (retryT) return;
+    retryT = setTimeout(function () { retryT = null; if (peer.destroyed && !dead) { dead = true; startPeer(); } else fn(); }, wait);
+    wait = Math.min(wait * 2, 30000);
+  }
   peer.on('open', function () {
     var url = location.href.replace(/[^/]*([?#].*)?$/, '') + 'remote.html#' + id;
     var img = $('#qr img'), q = encodeURIComponent(url);
@@ -517,20 +543,20 @@ function startPeer() {
     $('#code').textContent = 'Code: ' + id.slice(11);
     $('#rurl').textContent = 'or open ' + url.replace(/^https?:\/\//, '').replace(/#.*$/, '');
   });
-  peer.on('open', function () { peerTries = 0; });
+  peer.on('open', function () { peerTries = 0; wait = 1000; });
   peer.on('error', function (e) {
     if (dead) return;
     if (e.type === 'unavailable-id' || peer.destroyed) {
       // id still held by this TV's previous session (reload / sleep) for up to a minute: keep the same code, new one only if it stays taken
       dead = true; try { peer.destroy(); } catch (x) { /* already gone */ }
       if (e.type === 'unavailable-id' && ++peerTries > 12) { peerTries = 0; store('peerId', ''); }
-      setTimeout(startPeer, 5000);
-    } else setTimeout(retry, 5000); // network down / server error / TV woke up: keep trying
+      clearTimeout(retryT); setTimeout(startPeer, 5000);
+    } else later(retry); // network down / server error / TV woke up: keep trying (PeerJS may destroy the peer right after this; later() then starts afresh)
   });
-  peer.on('disconnected', function () { setTimeout(retry, 1000); });
+  peer.on('disconnected', function () { later(retry); });
   // phone mics: each phone streams its microphone to the TV over WebRTC (same Wi-Fi = direct, ~0.1-0.2 s delay)
   peer.on('call', function (call) {
-    call.answer();
+    call.answer(undefined, { sdpTransform: musicSdp });
     call.on('stream', function (st) {
       var a = mics[call.peer] || (mics[call.peer] = new Audio());
       a.srcObject = st; a.call = call;

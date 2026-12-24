@@ -18,11 +18,13 @@ Nothing is paid. GitHub hosts and builds it, YouTube plays the videos, PeerJS li
 |---|---|
 | `index.html` | The TV app |
 | `remote.html` | The phone remote and phone mic |
+| `games.js` | Party games (Guess the Song, Song Roulette) |
+| `t2s.js` | Traditional to Simplified Chinese table for search |
 | `build_catalog.py` | Builds `catalog.json`, the song list (run by GitHub, weekly) |
 | `.github/workflows/build.yml` | GitHub's to-do list: builds the song list and the Android TV app |
 
 ## 1. Upload (works from a phone browser)
-1. Open your repo on github.com (it must be **Public**). Tap **Add file → Upload files**, add `index.html`, `remote.html`, `build_catalog.py` and `README.md`, then tap **Commit changes**.
+1. Open your repo on github.com (it must be **Public**). Tap **Add file → Upload files**, add `index.html`, `remote.html`, `games.js`, `t2s.js`, `build_catalog.py` and `README.md`, then tap **Commit changes**.
 2. Tap **Add file → Create new file**. Type the name exactly `.github/workflows/build.yml`, paste in the whole contents of `build.yml`, then tap **Commit changes**.
 3. Go to **Settings → Pages**. Under Source, pick **Deploy from a branch**, then **main** and **/ (root)**, and tap **Save**.
 4. Open the **Actions** tab. "Build karaoke app" runs by itself:
@@ -67,6 +69,7 @@ No card is needed, and it allows about 100 searches a day. Paste the key in the 
 Edit `CHANNELS` in `build_catalog.py`, adding a YouTube channel id (the `UC...` part of youtube.com/channel/UC...) and its language. Then run the workflow from the **Actions** tab.
 
 ## Good to know
+- If updating the TV app says **App not installed**, uninstall Karaoke first, then install again. (Rarely needed: the app loads the website, so most updates need no reinstall.)
 - GitHub pauses weekly jobs after 60 days with no activity in the repo. If the song list stops updating, open **Actions** and turn it back on.
 - Some videos can't play outside YouTube. The app skips them automatically.
 - Tests: `node tests/tv-test.js` runs the virtual TV and phone. `python3 build_catalog.py --selftest` tests the song-title parser.

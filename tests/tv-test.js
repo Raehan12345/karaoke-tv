@@ -182,6 +182,13 @@ const keys = async (p, ...ks) => { for (const k of ks) await p.keyboard.press(k)
     ok(await ev(p, () => document.querySelector('#player').className === 'on mini' && document.querySelector('aside').style.paddingBottom === '15vw'), 'mini player keeps the Up next list clear');
     ok(await ev(p, () => tvBack() === true && /Back again to exit/.test(document.querySelector('#toast').textContent)), 'Back while a song plays only warns, does not exit');
     ok(await ev(p, () => tvBack() === false), 'a second Back within 3 s really exits');
+    await ev(p, () => { while (now) next(); fails = 0; ['fff00000001', 'fff00000002', 'fff00000003', 'fff00000004'].forEach((id) => add({ id, title: id })); });
+    for (let i = 0; i < 3; i++) { await ev(p, () => { document.querySelector('#splash').className = ''; __yt.fail(); }); }
+    ok(await ev(p, () => now === null && queue.length === 2 && /won.t play on this TV.*code 150/.test(document.querySelector('#toast').textContent)), '3 failed videos in a row: stop with the error code, keep the rest of the queue');
+    await ev(p, () => { queue.length = 0; held = false; render(); });
+    await ev(p, () => tvPause());
+    ok(await ev(p, () => __yt.state === 2), 'leaving the Android app (Home) pauses the song');
+    ok(await ev(p, () => { tvResume(); return true; }), 'coming back to the app does not crash');
     await ev(p, () => { while (now) next(); });
 
     // fair rotation: Raehan queues 3, then Mei queues 1 -> Mei sings 2nd, not 4th

@@ -76,6 +76,11 @@ jobs:
                   // the website the TV app opens; CI passes your GitHub Pages URL
                   resValue 'string', 'app_url', (project.findProperty('appUrl') ?: 'https://example.com/')
               }
+              // same key every build, so a new APK installs over the old one (repo secrets APK_KEYSTORE / APK_KEY_PASSWORD)
+              if (System.getenv('APK_KEY_PASSWORD')) {
+                  signingConfigs { fixed { storeFile file('ktv.jks'); storePassword System.getenv('APK_KEY_PASSWORD'); keyAlias 'karaoke'; keyPassword System.getenv('APK_KEY_PASSWORD') } }
+                  buildTypes { debug { signingConfig signingConfigs.fixed } }
+              }
           }
           EOF_FILE
           mkdir -p $(dirname android/app/src/main/AndroidManifest.xml)
@@ -129,12 +134,9 @@ jobs:
                   web.setWebViewClient(new WebViewClient() {
                       // TV booted before Wi-Fi was up: retry instead of showing an error page forever
                       @Override
-                      public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
-                          if (r.isForMainFrame()) {
-                              v.loadData("<body style='background:#0b0618;color:#fff;font:28px sans-serif;text-align:center;padding-top:20%'>Waiting for the internet&hellip;</body>", "text/html; charset=utf-8", null);
-                              new Handler().postDelayed(() -> v.loadUrl(getString(R.string.app_url)), 5000);
-                          }
-                      }
+                      public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) { if (r.isForMainFrame()) offline(v); }
+                      @Override @SuppressWarnings("deprecation") // the only one Android 5 (API 21-22) calls; always the main page
+                      public void onReceivedError(WebView v, int code, String desc, String url) { if (android.os.Build.VERSION.SDK_INT < 23) offline(v); }
                       // the TV freed the browser engine to save memory: start fresh instead of a blank screen
                       @Override
                       public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail d) { recreate(); return true; }
@@ -142,6 +144,17 @@ jobs:
                   web.setWebChromeClient(new WebChromeClient());
                   setContentView(web);
                   web.loadUrl(getString(R.string.app_url));
+              }
+
+              // Home / switching input: stop the song and the phone mics (WebView keeps playing otherwise)
+              @Override
+              protected void onPause() { web.evaluateJavascript("window.tvPause&&tvPause()", null); web.onPause(); super.onPause(); }
+              @Override
+              protected void onResume() { super.onResume(); web.onResume(); web.evaluateJavascript("window.tvResume&&tvResume()", null); }
+
+              private void offline(WebView v) {
+                  v.loadDataWithBaseURL(null, "<body style='background:#0b0618;color:#fff;font:28px sans-serif;text-align:center;padding-top:20%'>Waiting for the internet&hellip;</body>", "text/html", "utf-8", null);
+                  new Handler().postDelayed(() -> v.loadUrl(getString(R.string.app_url)), 5000);
               }
 
               // Back first goes to the page (player -> browse); exits only if the page didn't use it.
@@ -160,7 +173,11 @@ jobs:
               <path android:strokeColor="#FF4FD8" android:strokeWidth="8" android:pathData="M125,75a35,35 0,0 0,70 0M160,110v30M140,140h40" />
           </vector>
           EOF_FILE
-      - run: gradle -p android assembleDebug -PappUrl=https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+      - name: Signing key (optional; without it each build gets a new key and updating needs an uninstall first)
+        run: if [ -n "$KS" ]; then echo "$KS" | base64 -d > android/app/ktv.jks; fi
+        env: { KS: '${{ secrets.APK_KEYSTORE }}' }
+      - env: { APK_KEY_PASSWORD: '${{ secrets.APK_KEY_PASSWORD }}' }
+        run: gradle -p android assembleDebug -PappUrl=https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
       - run: cp android/app/build/outputs/apk/debug/app-debug.apk karaoke-tv.apk
       - uses: softprops/action-gh-release@v2
         with:
