@@ -2,6 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<!-- YouTube refuses embeds with no referrer (error 153), which would skip every song -->
+<meta name="referrer" content="strict-origin-when-cross-origin">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Karaoke TV</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Monoton&family=Outfit:wght@400;600;800&display=swap">
@@ -113,7 +115,7 @@ function loadPeer(cb) {
   var urls = ['https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js', 'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js'];
   (function next(i) {
     if (window.Peer || i >= urls.length) return cb();
-    var s = document.createElement('script'); s.src = urls[i]; s.onload = cb; s.onerror = function () { next(i + 1); };
+    var s = document.createElement('script'); s.src = urls[i]; s.onload = cb; s.onerror = function () { s.parentNode.removeChild(s); next(i + 1); };
     document.head.appendChild(s);
   })(0);
 }
@@ -122,14 +124,18 @@ function loadPeer(cb) {
 var $ = function (s) { return document.querySelector(s); };
 var esc = function (s) { return String(s).replace(/[&<>"']/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; }); };
 var queue = [], now = null, player = null, conns = [], mics = {};
+// localStorage can throw (private mode, storage disabled, quota full): never let that break the app
+function stored(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
+function store(k, v) { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch (e) { /* not saved */ } return v; }
 function micUI() { var n = Object.keys(mics).length; $('#mics').textContent = n + ' phone mic' + (n > 1 ? 's' : '') + ' live'; $('#mics').style.display = n ? 'block' : 'none'; }
 // ask the browser to play mic audio as soon as it arrives instead of buffering it
 function lowLatency(pc) { try { pc.getReceivers().forEach(function (r) { r.jitterBufferTarget = 0; r.playoutDelayHint = 0; }); } catch (e) { /* older browsers: default buffering */ } }
 var EMOJI = { clap: '\uD83D\uDC4F', heart: '\u2764\uFE0F', fire: '\uD83D\uDD25', party: '\uD83C\uDF89' };
 function react(k) {
+  if ($('#reacts').childNodes.length > 40) return; // a phone spamming reactions can't flood the TV
   var e = document.createElement('span'); e.textContent = EMOJI[k];
   e.style.left = (10 + Math.random() * 80) + 'vw'; $('#reacts').appendChild(e);
-  setTimeout(function () { e.parentNode.removeChild(e); }, 3300);
+  setTimeout(function () { if (e.parentNode) e.parentNode.removeChild(e); }, 3300);
 }
 
 // ---------- search: YouTube Data API if a free key is set, else public Invidious instances ----------
@@ -141,32 +147,35 @@ function json(r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json
 // ---------- song catalog: catalog.json, built weekly by build_catalog.py (artist / song / language / genre) ----------
 var cat = null, lang = '', view = null;
 var catalogReady = fetch('catalog.json').then(json).then(function (c) {
-  var counts = {};
-  c.songs = c.songs.map(function (s) {
-    var k = s[1].toLowerCase();
+  var counts = Object.create(null), genres = c.genres || {}, gc = Object.create(null), langs = Object.create(null);
+  var songs = c.songs.filter(function (s) { return s && /^[\w-]{11}$/.test(s[0]) && typeof s[1] === 'string' && typeof s[2] === 'string'; }).map(function (s, i) {
+    var k = s[1].toLowerCase(), g = Object.prototype.hasOwnProperty.call(genres, k) ? genres[k] : '', t = s[1] + ' \u2013 ' + s[2];
     counts[k] = (counts[k] || 0) + 1;
-    return { id: s[0], artist: s[1], song: s[2], lang: s[3], title: s[1] + ' \u2013 ' + s[2] };
+    if (g) gc[g] = (gc[g] || 0) + 1;
+    if (s[3]) langs[s[3]] = 1;
+    return { id: s[0], artist: s[1], song: s[2], lang: s[3] || '', title: t, lc: t.toLowerCase(), g: g, i: i };
   });
-  c.counts = counts;
-  cat = c;
+  songs.forEach(function (s) { s.n = counts[s.artist.toLowerCase()]; });
+  // sorted once (most popular artist first) instead of on every view; index tie-break = stable on old TVs' unstable sort
+  songs.sort(function (a, b) { return b.n - a.n || a.i - b.i; });
+  cat = { songs: songs, genres: Object.keys(gc).sort(function (a, b) { return gc[b] - gc[a]; }), langs: Object.keys(langs).sort() };
 }).catch(function () { /* no catalog yet: online search only */ });
 function inLang(s) { return !lang || s.lang === lang; }
-function byPopularity(list) { return list.slice().sort(function (a, b) { return cat.counts[b.artist.toLowerCase()] - cat.counts[a.artist.toLowerCase()]; }); }
 function catalogSearch(q) {
-  var words = q.toLowerCase().replace(/karaoke/g, ' ').split(/\s+/).filter(Boolean);
+  var words = String(q).toLowerCase().replace(/karaoke/g, ' ').split(/\s+/).filter(Boolean);
   if (!cat || !words.length) return [];
-  return byPopularity(cat.songs.filter(function (s) {
-    var t = s.title.toLowerCase();
-    return inLang(s) && words.every(function (w) { return t.indexOf(w) >= 0; });
-  })).slice(0, 80);
+  return cat.songs.filter(function (s) {
+    return inLang(s) && words.every(function (w) { return s.lc.indexOf(w) >= 0; });
+  }).slice(0, 80);
 }
 // catalog first (instant, no key); online YouTube search only when the catalog has no match
 function search(q) {
   return catalogReady.then(function () { var hits = catalogSearch(q); return hits.length ? hits : onlineSearch(q); });
 }
 function onlineSearch(q) {
-  q = /karaoke/i.test(q) ? q : q + ' karaoke';
-  var key = localStorage.ytKey;
+  // Chinese karaoke videos are labelled KTV, not karaoke
+  q = /karaoke|ktv/i.test(q) ? q : q + (/[\u3400-\u9fff]/.test(q) ? ' KTV' : ' karaoke');
+  var key = stored('ytKey');
   if (key) {
     return fetch('https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&maxResults=24&q=' + encodeURIComponent(q) + '&key=' + encodeURIComponent(key))
       .then(json, null).catch(function () { throw new Error('YouTube search failed (check your API key in phone remote > Settings)'); })
@@ -194,11 +203,11 @@ function onlineSearch(q) {
 function add(song) {
   var pos = queue.length;
   if (song.singer) { // fair rotation: your 2nd song goes after everyone else's 1st, and so on
-    var cnt = {}, base = now && now.singer;
+    var cnt = Object.create(null), base = now && now.singer;
     var rnd = function (sg) { cnt[sg] = (cnt[sg] || (sg === base ? 1 : 0)) + 1; return cnt[sg]; };
     queue.forEach(function (s) { rnd(s.singer || ''); });
     var mine = (cnt[song.singer] || (song.singer === base ? 1 : 0)) + 1;
-    cnt = {};
+    cnt = Object.create(null);
     for (var i = 0; i < queue.length; i++) if (rnd(queue[i].singer || '') > mine) { pos = i; break; }
   }
   queue.splice(pos, 0, song);
@@ -211,7 +220,7 @@ function next() {
   clearInterval(countT);
   if (player && player.stopVideo) player.stopVideo();
   $('#player').className = now ? 'on' : '';
-  if (now) splash();
+  if (now) splash(); else $('#splash').className = ''; // skipping the last song during its countdown
   render();
 }
 // "Next up: <singer>" countdown like a karaoke bar; OK skips it
@@ -224,13 +233,13 @@ function splash() {
   tick(); countT = setInterval(tick, 1000);
 }
 // "My favourites": songs this TV has sung, kept in the TV's own storage (most sung first)
-function sung() { try { return JSON.parse(localStorage.sung || '{}'); } catch (e) { return {}; } }
+function sung() { try { return JSON.parse(stored('sung') || '{}') || {}; } catch (e) { return {}; } }
 function remember(song) {
   var h = sung(), e = h[song.id] || { n: 0 };
   h[song.id] = { n: e.n + 1, t: Date.now(), s: { id: song.id, title: song.title, artist: song.artist, song: song.song, lang: song.lang } };
   var ids = Object.keys(h).sort(function (a, b) { return h[b].t - h[a].t; });
   ids.slice(300).forEach(function (id) { delete h[id]; }); // keep the 300 most recent
-  try { localStorage.sung = JSON.stringify(h); } catch (e2) { /* storage full or blocked: favourites just won't grow */ }
+  store('sung', JSON.stringify(h)); // storage full or blocked: favourites just won't grow
 }
 function favourites() {
   var h = sung();
@@ -244,11 +253,12 @@ function start() {
 }
 function onYouTubeIframeAPIReady() {
   player = new YT.Player('yt', {
-    playerVars: { autoplay: 1, controls: 0, rel: 0, playsinline: 1, iv_load_policy: 3 },
+    playerVars: { autoplay: 1, controls: 0, rel: 0, playsinline: 1, iv_load_policy: 3, disablekb: 1, fs: 0, origin: /^http/.test(location.protocol) ? location.origin : undefined },
     events: {
       onReady: function () { if (now && !$('#splash').className) player.loadVideoById(now.id); },
-      onStateChange: function (e) { if (e.data === 0) next(); },
-      onError: function () { toast('That video can’t play on TV — skipping'); next(); }
+      // during the splash the next song isn't loaded yet: a late event from the old video must not skip it
+      onStateChange: function (e) { if (e.data === 0 && !$('#splash').className) next(); },
+      onError: function () { if ($('#splash').className) return; toast('That video can’t play on TV — skipping'); next(); } // 100/101/150/153: not found / not embeddable
     }
   });
 }
@@ -261,28 +271,34 @@ function tvBack() {
 }
 
 function render() {
+  var fi = document.activeElement && document.activeElement.getAttribute && document.activeElement.getAttribute('data-rm');
   $('#nowBtn').style.display = now ? '' : 'none';
   $('#bar').innerHTML = now ? '<b style="font-size:1.6rem">' + esc(now.title) + '</b>' + (now.singer ? '<span class="singer">' + esc(now.singer) + '</span>' : '') +
     '<br><span class="muted">' + (queue[0] ? 'Up next: ' + esc(queue[0].title) + (queue[0].singer ? ' (' + esc(queue[0].singer) + ')' : '') : 'Queue is empty') +
     ' · OK = pause · ▶ = skip · Back = browse</span>' : '';
   $('#queue').innerHTML = (now ? '<div class="playing"><span class="eq"><i></i><i></i><i></i></span>' + esc(now.title) + '</div>' : '<div class="muted">Pick a song to start the party</div>') +
     queue.map(function (s, i) { return '<button class="f" data-rm="' + i + '">' + (s.singer ? '<b>' + esc(s.singer) + '</b> · ' : (i + 1) + '. ') + esc(s.title) + ' &#10005;</button>'; }).join('');
+  if (fi !== null && fi !== undefined) { // the focused queue item was redrawn: keep the D-pad on the same spot
+    var qb = document.querySelectorAll('#queue button'), b = qb[Math.min(+fi, qb.length - 1)];
+    if (b) b.focus(); else focusFirst();
+  }
   var state = { t: 'state', now: now, queue: queue };
   conns.forEach(function (c) { if (c.open) c.send(state); });
 }
 function showResults(list) {
   $('#results').innerHTML = list.length ? list.map(function (s, i) {
-    return '<button class="f card" data-i="' + i + '"><img src="' + thumb(s.id) + '" alt=""><div>' +
+    return '<button class="f card" data-i="' + i + '"><img src="' + esc(thumb(s.id)) + '" alt=""><div>' +
       (s.artist ? '<b>' + esc(s.song) + '</b><span class="muted">' + esc(s.artist) + '</span>' : esc(s.title)) + '</div></button>';
   }).join('') : '<p class="muted">No songs here yet.</p>';
   $('#results').onclick = function (e) { var b = e.target.closest('[data-i]'); if (b) add(list[b.dataset.i]); };
 }
-function setView(fn, heading) { view = fn; $('#heading').textContent = heading + (lang ? ' \u00b7 ' + lang : ''); fn(); }
+var searchSeq = 0, lastQ = '';
+function setView(fn, heading) { searchSeq++; view = fn; $('#heading').textContent = heading + (lang ? ' \u00b7 ' + lang : ''); fn(); }
 function topArtists(max) {
-  var seen = {}, arts = [];
-  byPopularity(cat.songs.filter(inLang)).forEach(function (s) {
+  var seen = Object.create(null), arts = [];
+  cat.songs.filter(inLang).forEach(function (s) {
     var k = s.artist.toLowerCase();
-    if (!seen[k]) { seen[k] = 1; arts.push({ name: s.artist, n: cat.counts[k] }); }
+    if (!seen[k]) { seen[k] = 1; arts.push({ name: s.artist, n: s.n }); }
   });
   return arts.slice(0, max);
 }
@@ -297,8 +313,8 @@ function showArtists() {
   };
 }
 function showGenre(g) {
-  var per = {};
-  showResults(byPopularity(cat.songs.filter(function (s) { return inLang(s) && cat.genres[s.artist.toLowerCase()] === g; }))
+  var per = Object.create(null);
+  showResults(cat.songs.filter(function (s) { return inLang(s) && s.g === g; })
     .filter(function (s) { var k = s.artist.toLowerCase(); per[k] = (per[k] || 0) + 1; return per[k] <= 3; }).slice(0, 120)); // max 3 per artist = variety
 }
 function chips(el, names, active) {
@@ -310,35 +326,35 @@ function buildChips() {
     chips($('#cats'), fav.concat(['Top Hits', 'Pop', '80s', '90s', '2000s', 'Rock', 'Disney', 'Musicals', 'Duets', 'R&B', 'Country', 'Hip Hop', 'Bollywood', 'K-Pop', 'Latin', 'Christmas']), $('#heading').textContent);
     $('#cats').onclick = function (e) {
       if (e.target.tagName !== 'BUTTON') return;
-      if (e.target.textContent === 'My favourites') { setView(function () { showResults(favourites()); }, 'My favourites'); buildChips(); }
+      if (e.target.textContent === 'My favourites') { setView(function () { showResults(favourites()); }, 'My favourites'); buildChips(); focusChip('#cats', 'My favourites'); }
       else doSearch(e.target.textContent + ' karaoke songs');
     };
     return;
   }
-  var gc = {}, langs = {};
-  cat.songs.forEach(function (s) { var g = cat.genres[s.artist.toLowerCase()]; if (g) gc[g] = (gc[g] || 0) + 1; langs[s.lang] = 1; });
-  var genres = Object.keys(gc).sort(function (a, b) { return gc[b] - gc[a]; });
   var active = $('#heading').textContent.split(' \u00b7 ')[0];
-  chips($('#cats'), fav.concat(['Popular artists'], genres), active);
+  chips($('#cats'), fav.concat(['Popular artists'], cat.genres), active);
   $('#cats').onclick = function (e) {
     var t = e.target.textContent;
     if (e.target.tagName !== 'BUTTON') return;
     setView(t === 'Popular artists' ? showArtists : t === 'My favourites' ? function () { showResults(favourites().filter(inLang)); } : function () { showGenre(t); }, t);
-    buildChips();
+    buildChips(); focusChip('#cats', t); // the chips were redrawn: keep focus on the one pressed
   };
-  var ls = Object.keys(langs).sort();
+  var ls = cat.langs;
   if (ls.length > 1) chips($('#langs'), ['All languages'].concat(ls), lang || 'All languages');
   $('#langs').onclick = function (e) {
     if (e.target.tagName !== 'BUTTON') return;
     lang = e.target.textContent === 'All languages' ? '' : e.target.textContent;
-    setView(view, active); buildChips(); e.target.focus && focusChip('#langs', lang || 'All languages');
+    if (view) setView(view, active); else doSearch(lastQ); // re-run a search in the new language
+    buildChips(); e.target.focus && focusChip('#langs', lang || 'All languages');
   };
 }
 function focusChip(row, name) { Array.prototype.forEach.call(document.querySelectorAll(row + ' button'), function (b) { if (b.textContent === name) b.focus(); }); }
 function doSearch(q) {
+  var my = ++searchSeq; lastQ = q;
   view = null; $('#heading').textContent = q ? 'Results for \u201c' + q + '\u201d' : '';
   $('#results').innerHTML = '<p class="muted">Searching…</p>';
-  search(q).then(showResults, function (e) { $('#results').innerHTML = '<p>' + esc(e.message) + '</p>'; });
+  // a slow search must not overwrite a newer search or view
+  search(q).then(function (l) { if (my === searchSeq) showResults(l); }, function (e) { if (my === searchSeq) $('#results').innerHTML = '<p>' + esc(e.message) + '</p>'; });
 }
 function toast(msg) { var t = $('#toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(t.h); t.h = setTimeout(function () { t.style.display = 'none'; }, 3000); }
 
@@ -373,17 +389,19 @@ document.addEventListener('keydown', function (e) {
     if (e.target.tagName === 'INPUT' && (k === 37 || k === 39)) return; // let the caret move
     e.preventDefault(); move(DIRS[k]);
   }
-  if (k === 13 && e.target.id === 'q') doSearch($('#q').value);
+  if ((k === 13 || k === 65376) && e.target.id === 'q') doSearch($('#q').value); // 65376 = Tizen on-screen keyboard "Done"
 });
 $('#go').onclick = function () { doSearch($('#q').value); };
 $('#nowBtn').onclick = function () { $('#player').className = 'on'; };
-$('#queue').onclick = function (e) { var b = e.target.closest('[data-rm]'); if (b) { queue.splice(+b.dataset.rm, 1); render(); $('#q').focus(); } };
+$('#queue').onclick = function (e) { var b = e.target.closest('[data-rm]'); if (b) { b.focus(); queue.splice(+b.dataset.rm, 1); render(); } };
 
 // ---------- phone remote: TV hosts a PeerJS (free WebRTC broker) id, phone connects via QR ----------
+var peerTries = 0;
 function startPeer() {
-  if (!window.Peer) return $('#code').textContent = 'Phone remote unavailable';
-  var id = localStorage.peerId || (localStorage.peerId = 'karaoke-tv-' + Math.random().toString(36).slice(2, 8));
-  var peer = new Peer(id);
+  if (!window.Peer) { $('#code').textContent = 'Phone remote unavailable'; return setTimeout(function () { loadPeer(startPeer); }, 30000); }
+  var id = stored('peerId') || store('peerId', 'karaoke-tv-' + Math.random().toString(36).slice(2, 8));
+  var peer = new Peer(id), dead = false;
+  function retry() { try { if (!dead && peer.disconnected && !peer.destroyed) peer.reconnect(); } catch (e) { /* next error retries */ } }
   peer.on('open', function () {
     var url = location.href.replace(/[^/]*([?#].*)?$/, '') + 'remote.html#' + id;
     var img = $('#qr img'), q = encodeURIComponent(url);
@@ -391,39 +409,57 @@ function startPeer() {
     img.src = 'https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=' + q;
     $('#code').textContent = 'Code: ' + id.slice(11);
   });
-  peer.on('error', function (e) { if (e.type === 'unavailable-id') { delete localStorage.peerId; peer.destroy(); startPeer(); } });
-  peer.on('disconnected', function () { peer.reconnect(); });
+  peer.on('open', function () { peerTries = 0; });
+  peer.on('error', function (e) {
+    if (dead) return;
+    if (e.type === 'unavailable-id' || peer.destroyed) {
+      // id still held by this TV's previous session (reload / sleep) for up to a minute: keep the same code, new one only if it stays taken
+      dead = true; try { peer.destroy(); } catch (x) { /* already gone */ }
+      if (e.type === 'unavailable-id' && ++peerTries > 12) { peerTries = 0; store('peerId', ''); }
+      setTimeout(startPeer, 5000);
+    } else setTimeout(retry, 5000); // network down / server error / TV woke up: keep trying
+  });
+  peer.on('disconnected', function () { setTimeout(retry, 1000); });
   // phone mics: each phone streams its microphone to the TV over WebRTC (same Wi-Fi = direct, ~0.1-0.2 s delay)
   peer.on('call', function (call) {
     call.answer();
     call.on('stream', function (st) {
       var a = mics[call.peer] || (mics[call.peer] = new Audio());
-      a.srcObject = st;
+      a.srcObject = st; a.call = call;
       lowLatency(call.peerConnection);
       var pr = a.play(); if (pr && pr.catch) pr.catch(function () { toast('Press OK on the TV remote to switch on the phone mic'); });
       micUI();
     });
-    call.on('close', function () { if (mics[call.peer]) { mics[call.peer].srcObject = null; delete mics[call.peer]; } micUI(); });
+    // only if not already replaced by a newer call from the same phone
+    call.on('close', function () { if (mics[call.peer] && mics[call.peer].call === call) { mics[call.peer].srcObject = null; delete mics[call.peer]; } micUI(); });
   });
   peer.on('connection', function (c) {
     conns.push(c);
     c.on('open', function () { render(); });
     c.on('close', function () { conns = conns.filter(function (x) { return x !== c; }); });
     c.on('data', function (m) {
+      if (!m || typeof m !== 'object') return;
       if (m.t === 'add' && m.song && /^[\w-]{11}$/.test(m.song.id)) add({ id: m.song.id, title: String(m.song.title).slice(0, 150), singer: String(m.song.singer || '').slice(0, 40) });
       if (m.t === 'skip') next();
       if (m.t === 'micvol' && mics[c.peer]) mics[c.peer].volume = Math.max(0, Math.min(1, +m.v || 0));
       if (m.t === 'react' && EMOJI.hasOwnProperty(m.k)) react(m.k);
       if (m.t === 'pause') playPause();
-      if (m.t === 'remove' && m.i >= 0) { queue.splice(m.i, 1); render(); }
-      if (m.t === 'key') { if (m.key) localStorage.ytKey = m.key; else delete localStorage.ytKey; toast('Search settings saved'); }
+      if (m.t === 'remove') { // by id (index may be stale on the phone), index as fallback
+        var ri = m.id ? queue.map(function (x) { return x.id; }).indexOf(m.id) : m.i >= 0 ? +m.i : -1;
+        if (ri >= 0) { queue.splice(ri, 1); render(); }
+      }
+      if (m.t === 'key') { store('ytKey', m.key ? String(m.key) : ''); toast('Search settings saved'); }
       if (m.t === 'artists') catalogReady.then(function () { c.send({ t: 'artists', list: cat ? topArtists(40) : [] }); });
-      if (m.t === 'search') search(m.q).then(function (list) { c.send({ t: 'results', list: list }); }, function (e) { c.send({ t: 'results', list: [], error: e.message }); });
+      if (m.t === 'search') search(m.q).then(function (list) { c.send({ t: 'results', q: m.q, list: list }); }, function (e) { c.send({ t: 'results', q: m.q, list: [], error: e.message }); });
     });
   });
 }
 
-var s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; document.head.appendChild(s);
+(function loadYT() { // retry if the TV booted before its Wi-Fi was up
+  var s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api';
+  s.onerror = function () { s.parentNode.removeChild(s); setTimeout(loadYT, 10000); };
+  document.head.appendChild(s);
+})();
 loadPeer(startPeer); render(); $('#q').focus();
 catalogReady.then(function () { if (cat) setView(showArtists, 'Popular artists'); else doSearch('top karaoke hits'); buildChips(); });
 </script>

@@ -36,6 +36,7 @@ const songs = []; let n = 0;
 for (let a = 1; a <= 30; a++) for (let k = 0; k < 31 - a; k++) songs.push([vid(n++), 'Artist ' + a, 'Song ' + a + '-' + k, 'English']);
 for (let k = 0; k < 5; k++) songs.push([vid(n++), '周杰伦 Jay Chou', '晴天 ' + k, 'Mandarin']);
 songs.push([vid(n++), 'Ed Sheeran', 'Perfect', 'English']);
+songs.push([vid(n++), 'Constructor', 'Proto Song', 'English'], null, ['bad"id', 'X', 'Y', 'English']); // inherited-key artist + malformed rows
 const CATALOG = { updated: '2026-12-24', songs, genres: { 'artist 1': 'Rock', 'artist 2': 'Rock', 'artist 3': 'Pop', '周杰伦 jay chou': 'C-Pop' } };
 
 function serve() {
@@ -155,6 +156,7 @@ const keys = async (p, ...ks) => { for (const k of ks) await p.keyboard.press(k)
     ok(await ev(p, () => __c.sent.some((m) => m.t === 'results' && m.list.length === 5)), 'phone search uses the catalog');
     await ev(p, () => __c.emit('data', { t: 'skip' }));
     ok(await ev(p, () => now === null), 'phone skip works');
+    ok(await ev(p, () => document.querySelector('#splash').className === ''), 'skipping the last song during its countdown closes the countdown');
 
     // fair rotation: Raehan queues 3, then Mei queues 1 -> Mei sings 2nd, not 4th
     await ev(p, () => { ['aaaaaaaaaa1', 'aaaaaaaaaa2', 'aaaaaaaaaa3'].forEach((id) => __c.emit('data', { t: 'add', song: { id, title: id, singer: 'Raehan' } })); __c.emit('data', { t: 'add', song: { id: 'bbbbbbbbbb1', title: 'b', singer: 'Mei' } }); });
@@ -173,10 +175,48 @@ const keys = async (p, ...ks) => { for (const k of ks) await p.keyboard.press(k)
     await ev(p, () => __mc.emit('close'));
     ok(await ev(p, () => !mics['phone-1'] && document.querySelector('#mics').style.display === 'none'), 'mic badge goes away when the phone stops');
 
+    // review fixes: robustness
+    await ev(p, () => __c.emit('data', { t: 'search', q: 'proto' })); await p.waitForTimeout(20);
+    ok(await ev(p, () => __c.sent.some((m) => m.t === 'results' && m.q === 'proto' && m.list.length === 1)), 'search reply echoes the query; malformed catalog rows are skipped, artist "Constructor" works');
+    await ev(p, () => { doSearch('zzz slow online'); setView(showArtists, 'Popular artists'); });
+    await p.waitForTimeout(500);
+    ok(await ev(p, () => document.querySelectorAll('.artist').length > 0 && document.querySelector('#heading').textContent === 'Popular artists'), 'a slow search does not overwrite a newer view');
+    await p.fill('#q', 'perfect'); await p.focus('#q'); await keys(p, 'Enter');
+    await p.waitForFunction(() => document.querySelectorAll('.card').length === 1);
+    await ev(p, () => [...document.querySelectorAll('#langs button')].find((b) => b.textContent === 'English').click());
+    await p.waitForTimeout(50);
+    ok(p.errs.length === 0 && (await ev(p, () => document.querySelector('.card').textContent.includes('Ed Sheeran'))), 'language chip after a search re-runs the search (no crash)');
+    await ev(p, () => [...document.querySelectorAll('#cats button')].find((b) => b.textContent === 'Rock').focus()); await keys(p, 'Enter');
+    ok(await ev(p, () => document.activeElement.textContent === 'Rock' && document.querySelector('#heading').textContent.indexOf('Rock') === 0), 'OK on a genre chip keeps focus on that chip');
+    await ev(p, () => showResults([{ id: '"><img src=x onerror=window.__xss=1>', title: 't' }])); await p.waitForTimeout(100);
+    ok(await ev(p, () => !window.__xss && document.querySelectorAll('.card img').length === 1), 'video ids from the network cannot inject HTML');
+    await ev(p, () => ['ccccccccc01', 'ccccccccc02', 'ccccccccc03', 'ccccccccc04'].forEach((id) => __c.emit('data', { t: 'add', song: { id, title: id } })));
+    await ev(p, () => __yt.fail());
+    ok(await ev(p, () => now.id === 'ccccccccc01'), 'a late player error during the countdown does not skip the next song');
+    await ev(p, () => { const b = document.querySelectorAll('#queue button')[1]; b.focus(); b.click(); });
+    ok(await ev(p, () => queue.length === 2 && document.activeElement.getAttribute('data-rm') === '1'), 'removing a queue item keeps focus in the queue');
+    await ev(p, () => __c.emit('data', { t: 'remove', id: 'ccccccccc02' }));
+    ok(await ev(p, () => queue.length === 1 && document.activeElement.getAttribute('data-rm') === '0'), 'phone removing the focused item does not lose TV focus');
+    await ev(p, () => { while (now) next(); });
+    await ev(p, () => { window.__ls = Storage.prototype.setItem; Storage.prototype.setItem = () => { throw new Error('QuotaExceeded'); }; __c.emit('data', { t: 'key', key: 'x' }); remember({ id: 'ddddddddddd', title: 'd' }); __c.emit('data', null); Storage.prototype.setItem = __ls; });
+    ok(p.errs.length === 0, 'full/blocked storage and null phone messages do not crash');
+    await ev(p, () => { for (let i = 0; i < 60; i++) __c.emit('data', { t: 'react', k: 'clap' }); });
+    ok(await ev(p, () => document.querySelectorAll('#reacts span').length <= 41), 'reaction spam is capped');
+    await ev(p, () => { document.querySelector('#reacts').innerHTML = ''; });
+
     // reactions
     await ev(p, () => { __c.emit('data', { t: 'react', k: 'fire' }); __c.emit('data', { t: 'react', k: '<script>' }); });
     ok(await ev(p, () => document.querySelectorAll('#reacts span').length === 1 && document.querySelector('#reacts span').textContent === '🔥'), 'reactions float on the TV, unknown ones ignored');
 
+    if (height === 1080) { // PeerJS recovery (slow: real 5 s retry timers)
+      await ev(p, () => { const pr = __peers[0]; pr.disconnected = true; pr.reconnect = () => { pr.rc = 1; }; pr.emit('error', { type: 'network' }); });
+      await p.waitForTimeout(5300);
+      ok(await ev(p, () => __peers[0].rc === 1), 'phone link reconnects after a network error');
+      const id0 = await ev(p, () => localStorage.peerId);
+      await ev(p, () => __peers[0].emit('error', { type: 'unavailable-id' }));
+      await p.waitForTimeout(5300);
+      ok(await ev(p, (id) => __peers.length === 2 && localStorage.peerId === id, id0), 'taken peer id (old session) is retried, keeping the same TV code');
+    }
     if (shots) {
       await keys(p, 'Escape');
       await ev(p, () => { clearInterval(countT); now = null; queue = []; document.querySelector('#splash').className = ''; document.querySelector('#player').className = ''; now = { id: 'v0000000000', title: 'Artist 1 – Song 1-0', singer: 'Raehan' }; document.querySelector('#player').className = 'on mini'; render(); queue.push({ id: 'v0000000001', title: 'Artist 1 – Song 1-1', artist: 'Artist 1', song: 'Song 1-1', singer: 'Mei' }); setView(showArtists, 'Popular artists'); buildChips(); });
