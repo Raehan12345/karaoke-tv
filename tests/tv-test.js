@@ -212,17 +212,17 @@ const keys = async (p, ...ks) => { for (const k of ks) await p.keyboard.press(k)
       __peers[0].emit('call', __mc); __mc.emit('stream', dst.stream);
     });
     ok(await ev(p, () => __mc.answered && mics['phone-1'] && mics['phone-1'].srcObject && document.querySelector('#mics').textContent === '1 phone mic live'), 'phone mic call is answered and played on the TV');
-    await ev(p, () => __c.emit('data', { t: 'micvol', v: 0.3 }));
-    ok(await ev(p, () => !!mics['phone-1'].fx && mics['phone-1'].muted === false && mics['phone-1'].fx.out.gain.value === 0 && Math.abs(mics['phone-1'].volume - 0.3) < 0.01), 'no effect: mic plays on the direct (fastest) path at the slider volume, chain silent');
+    await ev(p, () => __c.emit('data', { t: 'micvol', v: 0.2 }));
+    ok(await ev(p, () => !!mics['phone-1'].fx && mics['phone-1'].muted === false && mics['phone-1'].fx.out.gain.value === 0 && Math.abs(mics['phone-1'].volume - 0.8) < 0.01), 'no effect: mic plays on the direct (fastest) path at the slider volume x4 boost, chain silent');
     await ev(p, () => __c.emit('data', { t: 'micfx', fx: 'stadium' }));
     ok(await ev(p, () => Math.abs(mics['phone-1'].fx.echo.gain.value - 0.35) < 0.01 && Math.abs(mics['phone-1'].fx.rev.gain.value - 0.9) < 0.01), 'Stadium effect turns on echo + reverb');
-    ok(await ev(p, () => mics['phone-1'].muted === true && Math.abs(mics['phone-1'].fx.out.gain.value - 0.3) < 0.01), 'with an effect the sound comes from the effects chain at the slider volume');
+    ok(await ev(p, () => mics['phone-1'].muted === true && Math.abs(mics['phone-1'].fx.out.gain.value - 0.8) < 0.01), 'with an effect the sound comes from the effects chain at the slider volume');
     await ev(p, () => __c.emit('data', { t: 'micfx', fx: 'none' }));
     ok(await ev(p, () => mics['phone-1'].fx.echo.gain.value === 0 && mics['phone-1'].fx.rev.gain.value === 0 && mics['phone-1'].muted === false), 'None turns effects off and goes back to the direct path');
     await ev(p, () => __c.emit('data', { t: 'micfx', fx: 'bogus' }));
     ok(await ev(p, () => micPrefs['phone-1'].fx === 'none'), 'unknown effect ignored');
     await ev(p, () => { __c.emit('data', { t: 'micfx', fx: 'echo' }); const ac = new AudioContext(), o = ac.createOscillator(), d = ac.createMediaStreamDestination(); o.connect(d); o.start(); __mc.emit('stream', d.stream); });
-    ok(await ev(p, () => Math.abs(mics['phone-1'].fx.echo.gain.value - 0.45) < 0.01 && Math.abs(mics['phone-1'].fx.out.gain.value - 0.3) < 0.01), 'effect + volume survive the mic reconnecting');
+    ok(await ev(p, () => Math.abs(mics['phone-1'].fx.echo.gain.value - 0.45) < 0.01 && Math.abs(mics['phone-1'].fx.out.gain.value - 0.8) < 0.01), 'effect + volume survive the mic reconnecting');
     await ev(p, () => __mc.emit('close'));
     ok(await ev(p, () => !mics['phone-1'] && document.querySelector('#mics').style.display === 'none'), 'mic badge goes away when the phone stops');
 
@@ -320,7 +320,7 @@ const keys = async (p, ...ks) => { for (const k of ks) await p.keyboard.press(k)
   await r.click('#reacts [data-r="clap"]'); ok(await ev(r, () => __phoneConn.sent.some((m) => m.t === 'react' && m.k === 'clap')), 'reaction buttons send to TV');
   await r.click('#mic'); await r.waitForFunction(() => window.__call);
   ok(await ev(r, () => __call.stream.getAudioTracks().length === 1 && __connectedTo === 'karaoke-tv-ab12cd' && /live/.test(document.querySelector('#mic').textContent)), 'phone mic streams the microphone to the TV');
-  ok(await ev(r, () => __phoneConn.sent.some((m) => m.t === 'micvol' && m.v === 0.8)), 'mic volume is sent when the mic starts');
+  ok(await ev(r, () => __phoneConn.sent.some((m) => m.t === 'micvol' && m.v === 1)), 'mic volume is sent when the mic starts');
   await r.click('#mic');
   ok(await ev(r, () => __call.closed && __call.stream.getAudioTracks()[0].readyState === 'live' && /Use phone as mic/.test(document.querySelector('#mic').textContent)), 'tapping again stops sending but keeps the mic open (iPhones process fresh captures like a call)');
   await ev(r, () => { window.__first = __call.stream; }); await r.click('#mic'); await r.waitForFunction(() => __call.stream !== undefined && !__call.closed);

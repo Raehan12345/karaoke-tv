@@ -40,11 +40,13 @@
 <div class="row"><button class="big" id="mic" style="background:#18e0ff">🎤 Use phone as mic</button></div>
 <div id="micbox" style="display:none">
   <p id="miclink" class="muted"></p>
-  <label class="muted">Mic volume on TV <input type="range" id="micvol" min="0" max="100" value="80" style="width:100%"></label>
+  <label class="muted">Mic volume on TV <b id="volpct">100%</b> <input type="range" id="micvol" min="0" max="400" step="10" value="100" style="width:100%"></label>
   <div class="muted">Mic effect</div>
   <div class="row" id="micfx"><button data-fx="none">None</button><button data-fx="studio">Studio</button><button data-fx="echo">Echo</button><button data-fx="reverb">Reverb</button><button data-fx="stadium">Stadium</button></div>
   <p class="muted">Hold the phone like a mic, close to your mouth. If it squeals, turn the TV volume down or step away from the TV. Keep this page open while singing.</p>
-  <p class="muted">iPhone tip: while the mic is live, if you see Mic Mode in Control Center, choose Wide Spectrum (or Standard), not Voice Isolation. Keep the phone on the same Wi-Fi as the TV, turn on the TV's Game mode and use the TV speakers (Bluetooth speakers add delay).</p>
+  <div class="row"><button id="measure">⏱ Measure delay</button></div>
+  <p id="measured" class="muted"></p>
+  <p class="muted">iPhone tip: while the mic is live, open Control Center → Mic Mode → Standard (not Voice Isolation or Automatic). Keep the phone on the same Wi-Fi as the TV, turn on the TV's Game mode and use the TV speakers (Bluetooth speakers and soundbars add delay).</p>
 </div>
 <div class="row" id="reacts"><button data-r="clap">👏</button><button data-r="heart">❤️</button><button data-r="fire">🔥</button><button data-r="party">🎉</button></div>
 
@@ -171,6 +173,7 @@ function onData(m) {
   }
   if (m.t === 'game') onGame(m);
   if (m.t === 'micping') pcmPing(m);
+  if (m.t === 'measured') showMeasured(m);
   if (m.t === 'results') {
     pending = Math.max(0, pending - 1);
     // an older, slower search must not overwrite a newer one (exact when the TV echoes q, else wait for the last reply)
@@ -259,7 +262,7 @@ $('#lform').onsubmit = function (e) {
 $('#kform').onsubmit = function (e) { e.preventDefault(); if (send({ t: 'key', key: $('#key').value.trim() })) $('#key').value = ''; };
 
 // phone as microphone: stream the mic to the TV (WebRTC, direct on the same Wi-Fi)
-var micCall = null, micStream = null, micKeep = null, wake = null;
+var micCall = null, micStream = null, micKeep = null, wake = null, relayRetried = false;
 $('#mic').onclick = function () {
   if (micStream) return stopMic();
   if (!myName()) return;
@@ -278,13 +281,17 @@ $('#mic').onclick = function () {
     $('#mic').textContent = '🔴 Mic is live — tap to stop'; $('#micbox').style.display = '';
     if (conn && conn.open) startMicLink();
     lockScreen();
+    // iPhones only reveal their Wi-Fi address to the link after mic permission: if we're on an internet relay, reconnect once so it can go direct
+    if (!live) pathOf(conn && conn.peerConnection, function (p) { if (p.relay && !relayRetried) { relayRetried = true; delay = 3000; connect(); } });
   }, function (err) { $('#mic').disabled = false; closeCtx(); audioSession('auto'); $('#status').textContent = err && /NotFound|Overconstrained/.test(err.name) ? 'No microphone found on this phone' : 'Mic blocked — allow the microphone for this page in your browser settings.'; });
 };
 // no phone-call processing: it chops and pumps singing, and can't cancel the TV speakers anyway.
 // Plain false (not exact): stricter forms can throw on iPhones; then retry with less.
 function openMic() {
   var gum = function (a) { return navigator.mediaDevices.getUserMedia({ audio: a }); };
-  return gum({ echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1, latency: 0 }).catch(function (e) {
+  var c = { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1, latency: 0 };
+  try { if (navigator.mediaDevices.getSupportedConstraints().voiceIsolation) c.voiceIsolation = false; } catch (e) { /* not offered */ }
+  return gum(c).catch(function (e) {
     if (!e || !/Overconstrained|TypeError/.test(e.name)) throw e;
     return gum({ echoCancellation: false }).catch(function () { return gum(true); });
   });
@@ -295,7 +302,7 @@ function fxUI() { Array.prototype.forEach.call(document.querySelectorAll('#micfx
 function sendFx() { if (conn && conn.open) conn.send({ t: 'micfx', fx: micFx }); }
 $('#micfx').onclick = function (e) { var b = e.target.closest('[data-fx]'); if (b) { micFx = localStorage.micfx = b.dataset.fx; fxUI(); sendFx(); } };
 fxUI();
-function sendVol() { if (conn && conn.open) conn.send({ t: 'micvol', v: $('#micvol').value / 100 }); }
+function sendVol() { $('#volpct').textContent = $('#micvol').value + '%'; if (conn && conn.open) conn.send({ t: 'micvol', v: $('#micvol').value / 100 }); }
 function musicSdp(sdp) { // Opus in music mode: 64 kbps (plenty for one voice, survives weak Wi-Fi), no silence-skipping (it chops held notes), loss repair on
   return sdp.replace(/a=fmtp:(\d+) (.*useinbandfec.*)/g, function (l, pt, p) {
     return 'a=fmtp:' + pt + ' ' + p.replace(/;?(maxaveragebitrate|usedtx|stereo|cbr|ptime)=\d+/g, '') + ';maxaveragebitrate=64000;usedtx=0;stereo=0;ptime=10';
@@ -311,21 +318,33 @@ function startCall() {
   // the TV only applies the volume once the audio arrives, so send it again when the call is up
   var pc = c.peerConnection;
   if (pc) pc.addEventListener('iceconnectionstatechange', function () { if (/connected|completed/.test(pc.iceConnectionState)) setTimeout(function () { sendVol(); sendFx(); }, 500); });
-  linkCheck(c);
+  showLink(); linkCheck();
 }
-// show whether the mic goes straight over the home Wi-Fi or through a relay server on the internet (much more delay)
-function linkCheck(c) {
-  if (c !== micCall || !c.peerConnection || !c.peerConnection.getStats) return;
-  c.peerConnection.getStats().then(function (r) {
-    var pair, local;
-    r.forEach(function (s) { if (s.type === 'transport' && s.selectedCandidatePairId) pair = r.get(s.selectedCandidatePairId); });
-    if (!pair) r.forEach(function (s) { if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') pair = s; });
-    if (pair) local = r.get(pair.localCandidateId);
-    var ms = pair && pair.currentRoundTripTime != null ? Math.round(pair.currentRoundTripTime * 500) + ' ms one way' : '';
-    var t = 'Compatibility mode (call audio, more delay) · ' + (!local ? 'Connecting the mic…' : local.candidateType === 'relay' ? '⚠️ Mic goes through an internet relay (slow). Put this phone on the same Wi-Fi as the TV (not mobile data, not a guest network).' + (ms ? ' ' + ms : '') : 'Direct over Wi-Fi' + (ms ? ' · ' + ms : ''));
-    $('#miclink').textContent = t;
-  }).catch(function () {});
-  setTimeout(function () { linkCheck(c); }, 3000);
+// status line: which path (low-latency / compatibility), how the link goes (direct Wi-Fi or an internet relay), and the delay
+var linkTxt = '', delayTxt = '', linkT = null;
+function showLink() {
+  $('#miclink').textContent = (pcm ? (pcm.ok ? '✅ Low-latency mic' + delayTxt : 'Connecting the mic…') : micCall ? 'Compatibility mode (call audio, more delay)' : '') + linkTxt;
+}
+function pathOf(pc, cb) {
+  try {
+    pc.getStats().then(function (r) {
+      var pair, loc, rem;
+      r.forEach(function (s) { if (s.type === 'transport' && s.selectedCandidatePairId) pair = r.get(s.selectedCandidatePairId); });
+      if (!pair) r.forEach(function (s) { if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') pair = s; });
+      if (!pair) return;
+      loc = r.get(pair.localCandidateId); rem = r.get(pair.remoteCandidateId);
+      cb({ relay: !!((loc && loc.candidateType === 'relay') || (rem && rem.candidateType === 'relay')), rtt: pair.currentRoundTripTime != null ? Math.round(pair.currentRoundTripTime * 1000) : null });
+    }, function () {});
+  } catch (e) { /* no stats in this browser */ }
+}
+function linkCheck() {
+  clearTimeout(linkT); if (!micStream) return;
+  pathOf(pcm ? conn && conn.peerConnection : micCall && micCall.peerConnection, function (p) {
+    var ms = p.rtt == null ? '' : ' · ' + p.rtt + ' ms ping';
+    linkTxt = p.relay ? ' · ⚠️ Relay via internet' + ms + ' (slow): put this phone on the same Wi-Fi as the TV, not mobile data or a guest network' : ' · Direct Wi-Fi' + ms;
+    showLink();
+  });
+  linkT = setTimeout(linkCheck, 3000);
 }
 function dropCall() { if (micCall) { var c = micCall; micCall = null; c.close(); } }
 
@@ -344,7 +363,7 @@ function startMicLink() {
   link.timer = setTimeout(fallback, 4000);
   // iPhone: if Safari won't run Web Audio in a 'record' session, the mic worklet stays silent: allow playback and retry
   setTimeout(function () { if (pcm === link && !link.got && navigator.audioSession && navigator.audioSession.type === 'record') { audioSession('auto'); micCtx.resume(); } }, 1500);
-  sendVol(); sendFx(); $('#miclink').textContent = 'Connecting the mic…';
+  sendVol(); sendFx(); showLink(); linkCheck();
   if (micCtx.state === 'suspended') micCtx.resume();
   micCtx.mod = micCtx.mod || micCtx.audioWorklet.addModule('mic-worklet.js');
   micCtx.mod.then(function () {
@@ -365,7 +384,8 @@ function pcmPing(m) {
   if (!pcm) return;
   if (!pcm.ok) { pcm.ok = true; clearTimeout(pcm.timer); }
   // half the round trip + the TV's buffer and speaker delay + our 10 ms packets
-  if (m.s === pcm.seq) $('#miclink').textContent = '✅ Low-latency mic · about ' + Math.round((performance.now() - pcm.at) / 2 + (+m.ms || 0) + 10) + ' ms delay';
+  if (m.s === pcm.seq) delayTxt = ' · about ' + Math.round((performance.now() - pcm.at) / 2 + (+m.ms || 0) + 10) + ' ms delay';
+  showLink();
 }
 function dropPcm() {
   if (!pcm) return;
@@ -390,6 +410,7 @@ function stopMic() {
   dropCall(); dropPcm(); closeCtx(); audioSession('auto');
   if (wake) { wake.release().catch(function () {}); wake = null; }
   micStream = null; $('#mic').textContent = '🎤 Use phone as mic'; $('#micbox').style.display = 'none';
+  clearTimeout(linkT); linkTxt = delayTxt = '';
 }
 // screen-off would cut the mic; browsers drop the lock when the page is hidden, so take it again on return
 function lockScreen() { if (navigator.wakeLock && micStream && !wake) navigator.wakeLock.request('screen').then(function (w) { wake = w; w.addEventListener('release', function () { if (wake === w) wake = null; }); }, function () {}); }
@@ -402,6 +423,15 @@ document.addEventListener('visibilitychange', function () {
   if (!(conn && conn.open)) { delay = 3000; connect(); }
 });
 $('#micvol').oninput = sendVol;
+$('#measure').onclick = function () { if (send({ t: 'measure' })) $('#measured').textContent = 'Listening for a click from the TV… keep quiet for a second.'; };
+function showMeasured(m) {
+  if (m.err) return $('#measured').textContent = m.err;
+  var rest = m.ms - (m.net || 0);
+  $('#measured').textContent = 'Round trip ' + m.ms + ' ms = TV speakers + phone mic ≈ ' + rest + ' ms' + (m.net != null ? ' + network ' + m.net + ' ms' : '') +
+    '. Your voice reaches the speakers about ' + (m.ms + (m.buf || 0)) + ' ms after you sing (TV buffer ' + (m.buf || 0) + ' ms).' +
+    (m.relay ? ' ⚠️ The mic goes through an internet relay: put the phone on the same Wi-Fi as the TV.' : '') +
+    (rest > 150 ? ' That is a lot of speaker delay: turn on the TV\u2019s Game mode and use the TV\u2019s own speakers, not Bluetooth or a soundbar.' : '');
+}
 $('#reacts').onclick = function (e) { var b = e.target.closest('[data-r]'); if (b) send({ t: 'react', k: b.dataset.r }); };
 $('#pause').onclick = function () { send({ t: 'pause' }); };
 $('#skip').onclick = function () { if (confirm('Skip the current song?')) send({ t: 'skip', name: $('#name').value.trim().slice(0, 40) }); };
