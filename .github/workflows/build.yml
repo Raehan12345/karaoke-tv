@@ -112,6 +112,7 @@ jobs:
           import android.os.Handler;
           import android.view.WindowManager;
           import android.webkit.RenderProcessGoneDetail;
+          import android.webkit.CookieManager;
           import android.webkit.WebChromeClient;
           import android.webkit.WebResourceError;
           import android.webkit.WebResourceRequest;
@@ -130,6 +131,13 @@ jobs:
                   s.setJavaScriptEnabled(true);
                   s.setDomStorageEnabled(true);
                   s.setMediaPlaybackRequiresUserGesture(false);
+                  // YouTube's player needs its own cookies inside our page (third-party); Android blocks them by default,
+                  // and YouTube then treats every play as a bot and refuses it
+                  CookieManager.getInstance().setAcceptCookie(true);
+                  CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
+                  // look like normal Chrome: some YouTube checks treat app web views ("; wv") differently
+                  s.setUserAgentString(s.getUserAgentString().replace("; wv)", ")").replaceAll("Version/\\d+\\.\\d+ ", ""));
+                  WebView.setWebContentsDebuggingEnabled(true); // lets the emulator test (adb) inspect the page; needs a USB/adb connection
                   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); // no screensaver mid-song
                   web.setWebViewClient(new WebViewClient() {
                       // TV booted before Wi-Fi was up: retry instead of showing an error page forever

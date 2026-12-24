@@ -139,12 +139,12 @@ function simp(str) { return str.replace(/[\u3400-\u9fff]/g, function (c) { retur
 function stored(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
 function store(k, v) { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch (e) { /* not saved */ } return v; }
 function micUI() { var n = Object.keys(mics).length; $('#mics').textContent = n + ' phone mic' + (n > 1 ? 's' : '') + ' live'; $('#mics').style.display = n ? 'block' : 'none'; }
-// a small 50 ms buffer: zero made Wi-Fi hiccups sound crackly/robotic; this stays well under what a singer notices
-function lowLatency(pc) { try { pc.getReceivers().forEach(function (r) { r.jitterBufferTarget = 50; r.playoutDelayHint = 0.05; }); } catch (e) { /* older browsers: default buffering */ } }
-function musicSdp(sdp) { // Opus in music mode: 128 kbps, no silence-skipping (it chops held notes), loss repair on
+// play mic audio as soon as it arrives: delay matters more than the odd crackle
+function lowLatency(pc) { try { pc.getReceivers().forEach(function (r) { r.jitterBufferTarget = 0; r.playoutDelayHint = 0; }); } catch (e) { /* older browsers: default buffering */ } }
+function musicSdp(sdp) { // Opus in music mode: 64 kbps (plenty for one voice, survives weak Wi-Fi), no silence-skipping (it chops held notes), loss repair on
   return sdp.replace(/a=fmtp:(\d+) (.*useinbandfec.*)/g, function (l, pt, p) {
-    return 'a=fmtp:' + pt + ' ' + p.replace(/;?(maxaveragebitrate|usedtx|stereo|cbr)=\d+/g, '') + ';maxaveragebitrate=128000;usedtx=0;stereo=0';
-  });
+    return 'a=fmtp:' + pt + ' ' + p.replace(/;?(maxaveragebitrate|usedtx|stereo|cbr|ptime)=\d+/g, '') + ';maxaveragebitrate=64000;usedtx=0;stereo=0;ptime=10';
+  }).replace(/a=ptime:\d+/g, 'a=ptime:10'); // 10 ms packets instead of 20: less delay
 }
 // ---------- party stats (tonight only) ----------
 var partyStats = { singers: Object.create(null), cheers: Object.create(null), songs: 0, champions: [] };
@@ -196,7 +196,10 @@ function applyMic(id) {
   var a = mics[id], p = micPrefs[id] || {};
   if (!a) return;
   var v = p.vol == null ? 1 : p.vol, f = FX[p.fx] || FX.none;
-  if (a.fx) { a.fx.out.gain.value = v; a.fx.echo.gain.value = f[0]; a.fx.rev.gain.value = f[1]; } else a.volume = v;
+  // no effect: play straight from WebRTC (fastest path); Web Audio adds its own output buffer, so use it only for echo/reverb
+  var direct = !a.fx || f === FX.none;
+  a.muted = !direct; a.volume = Math.min(v, 1);
+  if (a.fx) { a.fx.out.gain.value = direct ? 0 : v; a.fx.echo.gain.value = f[0]; a.fx.rev.gain.value = f[1]; }
 }
 
 var EMOJI = { clap: '\uD83D\uDC4F', heart: '\u2764\uFE0F', fire: '\uD83D\uDD25', party: '\uD83C\uDF89' };

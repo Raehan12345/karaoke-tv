@@ -204,12 +204,12 @@ const keys = async (p, ...ks) => { for (const k of ks) await p.keyboard.press(k)
     });
     ok(await ev(p, () => __mc.answered && mics['phone-1'] && mics['phone-1'].srcObject && document.querySelector('#mics').textContent === '1 phone mic live'), 'phone mic call is answered and played on the TV');
     await ev(p, () => __c.emit('data', { t: 'micvol', v: 0.3 }));
-    ok(await ev(p, () => !!mics['phone-1'].fx && mics['phone-1'].muted === true), 'mic audio goes through the effects chain');
-    ok(await ev(p, () => Math.abs(mics['phone-1'].fx.out.gain.value - 0.3) < 0.01), 'mic volume slider controls the TV');
+    ok(await ev(p, () => !!mics['phone-1'].fx && mics['phone-1'].muted === false && mics['phone-1'].fx.out.gain.value === 0 && Math.abs(mics['phone-1'].volume - 0.3) < 0.01), 'no effect: mic plays on the direct (fastest) path at the slider volume, chain silent');
     await ev(p, () => __c.emit('data', { t: 'micfx', fx: 'stadium' }));
     ok(await ev(p, () => Math.abs(mics['phone-1'].fx.echo.gain.value - 0.35) < 0.01 && Math.abs(mics['phone-1'].fx.rev.gain.value - 0.9) < 0.01), 'Stadium effect turns on echo + reverb');
+    ok(await ev(p, () => mics['phone-1'].muted === true && Math.abs(mics['phone-1'].fx.out.gain.value - 0.3) < 0.01), 'with an effect the sound comes from the effects chain at the slider volume');
     await ev(p, () => __c.emit('data', { t: 'micfx', fx: 'none' }));
-    ok(await ev(p, () => mics['phone-1'].fx.echo.gain.value === 0 && mics['phone-1'].fx.rev.gain.value === 0), 'None turns effects off');
+    ok(await ev(p, () => mics['phone-1'].fx.echo.gain.value === 0 && mics['phone-1'].fx.rev.gain.value === 0 && mics['phone-1'].muted === false), 'None turns effects off and goes back to the direct path');
     await ev(p, () => __c.emit('data', { t: 'micfx', fx: 'bogus' }));
     ok(await ev(p, () => micPrefs['phone-1'].fx === 'none'), 'unknown effect ignored');
     await ev(p, () => { __c.emit('data', { t: 'micfx', fx: 'echo' }); const ac = new AudioContext(), o = ac.createOscillator(), d = ac.createMediaStreamDestination(); o.connect(d); o.start(); __mc.emit('stream', d.stream); });

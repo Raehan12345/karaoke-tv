@@ -39,6 +39,7 @@
 <div class="row"><button class="big" id="pause">⏯ Pause</button><button class="big" id="skip">⏭ Skip</button></div>
 <div class="row"><button class="big" id="mic" style="background:#18e0ff">🎤 Use phone as mic</button></div>
 <div id="micbox" style="display:none">
+  <p id="miclink" class="muted"></p>
   <label class="muted">Mic volume on TV <input type="range" id="micvol" min="0" max="100" value="80" style="width:100%"></label>
   <div class="muted">Mic effect</div>
   <div class="row" id="micfx"><button data-fx="none">None</button><button data-fx="echo">Echo</button><button data-fx="reverb">Reverb</button><button data-fx="stadium">Stadium</button></div>
@@ -280,10 +281,10 @@ function sendFx() { if (conn && conn.open) conn.send({ t: 'micfx', fx: micFx });
 $('#micfx').onclick = function (e) { var b = e.target.closest('[data-fx]'); if (b) { micFx = localStorage.micfx = b.dataset.fx; fxUI(); sendFx(); } };
 fxUI();
 function sendVol() { if (conn && conn.open) conn.send({ t: 'micvol', v: $('#micvol').value / 100 }); }
-function musicSdp(sdp) { // Opus in music mode: 128 kbps, no silence-skipping (it chops held notes), loss repair on
+function musicSdp(sdp) { // Opus in music mode: 64 kbps (plenty for one voice, survives weak Wi-Fi), no silence-skipping (it chops held notes), loss repair on
   return sdp.replace(/a=fmtp:(\d+) (.*useinbandfec.*)/g, function (l, pt, p) {
-    return 'a=fmtp:' + pt + ' ' + p.replace(/;?(maxaveragebitrate|usedtx|stereo|cbr)=\d+/g, '') + ';maxaveragebitrate=128000;usedtx=0;stereo=0';
-  });
+    return 'a=fmtp:' + pt + ' ' + p.replace(/;?(maxaveragebitrate|usedtx|stereo|cbr|ptime)=\d+/g, '') + ';maxaveragebitrate=64000;usedtx=0;stereo=0;ptime=10';
+  }).replace(/a=ptime:\d+/g, 'a=ptime:10'); // 10 ms packets instead of 20: less delay
 }
 function startCall() {
   dropCall();
@@ -295,6 +296,21 @@ function startCall() {
   // the TV only applies the volume once the audio arrives, so send it again when the call is up
   var pc = c.peerConnection;
   if (pc) pc.addEventListener('iceconnectionstatechange', function () { if (/connected|completed/.test(pc.iceConnectionState)) setTimeout(function () { sendVol(); sendFx(); }, 500); });
+  linkCheck(c);
+}
+// show whether the mic goes straight over the home Wi-Fi or through a relay server on the internet (much more delay)
+function linkCheck(c) {
+  if (c !== micCall || !c.peerConnection || !c.peerConnection.getStats) return;
+  c.peerConnection.getStats().then(function (r) {
+    var pair, local;
+    r.forEach(function (s) { if (s.type === 'transport' && s.selectedCandidatePairId) pair = r.get(s.selectedCandidatePairId); });
+    if (!pair) r.forEach(function (s) { if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') pair = s; });
+    if (pair) local = r.get(pair.localCandidateId);
+    var ms = pair && pair.currentRoundTripTime != null ? Math.round(pair.currentRoundTripTime * 500) + ' ms one way' : '';
+    var t = !local ? 'Connecting the mic…' : local.candidateType === 'relay' ? '⚠️ Mic goes through an internet relay (slow). Put this phone on the same Wi-Fi as the TV (not mobile data, not a guest network).' + (ms ? ' ' + ms : '') : '✅ Direct over Wi-Fi' + (ms ? ' · ' + ms : '');
+    $('#miclink').textContent = t;
+  }).catch(function () {});
+  setTimeout(function () { linkCheck(c); }, 3000);
 }
 function dropCall() { if (micCall) { var c = micCall; micCall = null; c.close(); } }
 function stopMic() {
