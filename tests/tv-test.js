@@ -62,6 +62,7 @@ async function newPage(browser, base, { width, height, catalog }) {
     if (u.includes('youtube.com/iframe_api')) return r.fulfill({ body: FAKE_YT, contentType: 'text/javascript' });
     if (u.includes('instances.json')) return r.fulfill({ json: [['dead.test', { type: 'https', api: true, cors: true }], ['inv.test', { type: 'https', api: true, cors: true }]] });
     if (u.includes('dead.test')) return r.fulfill({ status: 500, body: 'down' });
+    if (u.includes('inv.test/api/v1/search') && u.includes('nothingfound')) return r.fulfill({ json: [] });
     if (u.includes('inv.test/api/v1/search')) return r.fulfill({ json: [{ type: 'video', videoId: 'onlineVid01', title: 'Online Song (Karaoke)' }] });
     if (/fonts\.(googleapis|gstatic)/.test(u)) return r.continue();
     return r.fulfill({ status: 404, body: '' }); // QR images, thumbnails: not needed
@@ -105,7 +106,8 @@ const keys = async (p, ...ks) => { for (const k of ks) await p.keyboard.press(k)
     ok((await p.textContent('#spSong')).includes('Song 1-0'), 'countdown shows the song');
     await p.waitForTimeout(5600);
     ok(await ev(p, () => document.querySelector('#splash').className === '' && __yt.loaded[0] === 'v0000000000'), 'countdown ends by itself and the video starts');
-    await keys(p, 'Enter'); ok(await ev(p, () => __yt.state === 2), 'OK pauses'); await keys(p, 'Enter'); ok(await ev(p, () => __yt.state === 1), 'OK resumes');
+    await keys(p, 'Enter'); ok(await ev(p, () => __yt.state === 1), 'OK right after the song starts does not pause (double-press guard)');
+    await p.waitForTimeout(1600); await keys(p, 'Enter'); ok(await ev(p, () => __yt.state === 2), 'OK pauses'); await keys(p, 'Enter'); ok(await ev(p, () => __yt.state === 1), 'OK resumes');
     await keys(p, 'Escape'); ok(await ev(p, () => document.querySelector('#player').className === 'on mini'), 'Back shrinks the player so you can browse');
 
     // queue two more, song end auto-advances, broken video auto-skips
@@ -123,7 +125,7 @@ const keys = async (p, ...ks) => { for (const k of ks) await p.keyboard.press(k)
     await ev(p, () => [...document.querySelectorAll('#langs button')].find((b) => b.textContent === 'Mandarin').click());
     ok(await ev(p, () => document.querySelectorAll('.artist').length === 1 && document.querySelector('#heading').textContent === 'Popular artists · Mandarin'), 'Mandarin filter shows only Mandarin artists');
     await ev(p, () => [...document.querySelectorAll('#langs button')].find((b) => b.textContent === 'All languages').click());
-    ok(await ev(p, () => [...document.querySelectorAll('#cats button')].map((b) => b.textContent).join() === 'My favourites,Popular artists,Rock,Pop,C-Pop'), 'genre chips come from the catalog, biggest first, after My favourites');
+    ok(await ev(p, () => [...document.querySelectorAll('#cats button')].map((b) => b.textContent).join() === 'My favourites,Popular artists,Rock,Pop,C-Pop,Party games,Party stats'), 'genre chips come from the catalog, biggest first, after My favourites');
     await ev(p, () => document.querySelector('#cats button').click());
     ok(await ev(p, () => document.querySelector('#heading').textContent === 'My favourites' && document.querySelectorAll('.card').length === 3 && document.querySelector('.card b').textContent === 'Song 1-2'), 'My favourites lists songs sung on this TV (ties: most recent first)');
     await p.reload(); await p.waitForSelector('.artist');
@@ -137,6 +139,12 @@ const keys = async (p, ...ks) => { for (const k of ks) await p.keyboard.press(k)
     await p.fill('#q', 'perfect'); await p.focus('#q'); await keys(p, 'Enter');
     await p.waitForFunction(() => document.querySelectorAll('.card').length === 1);
     ok((await p.textContent('.card')).includes('Ed Sheeran'), 'search finds catalog songs instantly');
+    await p.fill('#q', '周杰倫'); await keys(p, 'Enter');
+    await p.waitForFunction(() => document.querySelectorAll('.card').length === 5);
+    ok(true, 'Traditional Chinese search (周杰倫) finds Simplified catalog entries (周杰伦)');
+    await p.fill('#q', 'nothingfound'); await keys(p, 'Enter');
+    await p.waitForFunction(() => /No songs/.test(document.querySelector('#results').textContent));
+    ok(!/unavailable/i.test(await p.textContent('#results')), 'a search with no matches says so, not "search unavailable"');
     await p.fill('#q', 'zzz unknown'); await keys(p, 'Enter');
     await p.waitForFunction(() => (document.querySelector('.card') || {}).textContent === 'Online Song (Karaoke)');
     ok(true, 'unknown song falls back to online search, skipping a dead server');
@@ -158,6 +166,20 @@ const keys = async (p, ...ks) => { for (const k of ks) await p.keyboard.press(k)
     ok(await ev(p, () => now === null), 'phone skip works');
     ok(await ev(p, () => document.querySelector('#splash').className === ''), 'skipping the last song during its countdown closes the countdown');
 
+    // duplicates, Back safety, hold during countdown
+    await ev(p, () => { __c.emit('data', { t: 'add', song: { id: 'dupdupdup01', title: 'Dup' } }); __c.emit('data', { t: 'add', song: { id: 'dupdupdup01', title: 'Dup' } }); });
+    ok(await ev(p, () => (now && now.id === 'dupdupdup01') && !queue.some((x) => x.id === 'dupdupdup01') && /Already in the queue/.test(document.querySelector('#toast').textContent)), 'the same song cannot be queued twice');
+    ok(await ev(p, () => document.querySelector('#splash').className === 'on'), 'countdown is showing');
+    await keys(p, 'Escape');
+    ok(await ev(p, () => now === null && queue[0].id === 'dupdupdup01' && document.querySelector('#splash').className === '' && document.querySelector('#nowBtn').textContent.includes('Start next song')), 'Back during the countdown puts the song on hold, first in line');
+    await ev(p, () => document.querySelector('#nowBtn').click());
+    ok(await ev(p, () => now && now.id === 'dupdupdup01' && document.querySelector('#splash').className === 'on'), '"Start next song" resumes the queue');
+    await keys(p, 'Enter'); await keys(p, 'Escape');
+    ok(await ev(p, () => document.querySelector('#player').className === 'on mini' && document.querySelector('aside').style.paddingBottom === '15vw'), 'mini player keeps the Up next list clear');
+    ok(await ev(p, () => tvBack() === true && /Back again to exit/.test(document.querySelector('#toast').textContent)), 'Back while a song plays only warns, does not exit');
+    ok(await ev(p, () => tvBack() === false), 'a second Back within 3 s really exits');
+    await ev(p, () => { while (now) next(); });
+
     // fair rotation: Raehan queues 3, then Mei queues 1 -> Mei sings 2nd, not 4th
     await ev(p, () => { ['aaaaaaaaaa1', 'aaaaaaaaaa2', 'aaaaaaaaaa3'].forEach((id) => __c.emit('data', { t: 'add', song: { id, title: id, singer: 'Raehan' } })); __c.emit('data', { t: 'add', song: { id: 'bbbbbbbbbb1', title: 'b', singer: 'Mei' } }); });
     ok(await ev(p, () => [now.singer].concat(queue.map((q) => q.singer)).join() === 'Raehan,Mei,Raehan,Raehan'), 'fair rotation lets a new singer in before someone\'s 2nd song');
@@ -171,7 +193,16 @@ const keys = async (p, ...ks) => { for (const k of ks) await p.keyboard.press(k)
     });
     ok(await ev(p, () => __mc.answered && mics['phone-1'] && mics['phone-1'].srcObject && document.querySelector('#mics').textContent === '1 phone mic live'), 'phone mic call is answered and played on the TV');
     await ev(p, () => __c.emit('data', { t: 'micvol', v: 0.3 }));
-    ok(await ev(p, () => Math.abs(mics['phone-1'].volume - 0.3) < 0.01), 'mic volume slider controls the TV');
+    ok(await ev(p, () => !!mics['phone-1'].fx && mics['phone-1'].muted === true), 'mic audio goes through the effects chain');
+    ok(await ev(p, () => Math.abs(mics['phone-1'].fx.out.gain.value - 0.3) < 0.01), 'mic volume slider controls the TV');
+    await ev(p, () => __c.emit('data', { t: 'micfx', fx: 'stadium' }));
+    ok(await ev(p, () => Math.abs(mics['phone-1'].fx.echo.gain.value - 0.35) < 0.01 && Math.abs(mics['phone-1'].fx.rev.gain.value - 0.9) < 0.01), 'Stadium effect turns on echo + reverb');
+    await ev(p, () => __c.emit('data', { t: 'micfx', fx: 'none' }));
+    ok(await ev(p, () => mics['phone-1'].fx.echo.gain.value === 0 && mics['phone-1'].fx.rev.gain.value === 0), 'None turns effects off');
+    await ev(p, () => __c.emit('data', { t: 'micfx', fx: 'bogus' }));
+    ok(await ev(p, () => micPrefs['phone-1'].fx === 'none'), 'unknown effect ignored');
+    await ev(p, () => { __c.emit('data', { t: 'micfx', fx: 'echo' }); const ac = new AudioContext(), o = ac.createOscillator(), d = ac.createMediaStreamDestination(); o.connect(d); o.start(); __mc.emit('stream', d.stream); });
+    ok(await ev(p, () => Math.abs(mics['phone-1'].fx.echo.gain.value - 0.45) < 0.01 && Math.abs(mics['phone-1'].fx.out.gain.value - 0.3) < 0.01), 'effect + volume survive the mic reconnecting');
     await ev(p, () => __mc.emit('close'));
     ok(await ev(p, () => !mics['phone-1'] && document.querySelector('#mics').style.display === 'none'), 'mic badge goes away when the phone stops');
 
@@ -194,7 +225,9 @@ const keys = async (p, ...ks) => { for (const k of ks) await p.keyboard.press(k)
     await ev(p, () => __yt.fail());
     ok(await ev(p, () => now.id === 'ccccccccc01'), 'a late player error during the countdown does not skip the next song');
     await ev(p, () => { const b = document.querySelectorAll('#queue button')[1]; b.focus(); b.click(); });
-    ok(await ev(p, () => queue.length === 2 && document.activeElement.getAttribute('data-rm') === '1'), 'removing a queue item keeps focus in the queue');
+    ok(await ev(p, () => queue.length === 3 && document.activeElement.textContent === 'Press OK again to remove'), 'first OK on a queued song only asks to confirm');
+    await ev(p, () => document.activeElement.click());
+    ok(await ev(p, () => queue.length === 2 && document.activeElement.getAttribute('data-rm') === '1'), 'second OK removes it and keeps focus in the queue');
     await ev(p, () => __c.emit('data', { t: 'remove', id: 'ccccccccc02' }));
     ok(await ev(p, () => queue.length === 1 && document.activeElement.getAttribute('data-rm') === '0'), 'phone removing the focused item does not lose TV focus');
     await ev(p, () => { while (now) next(); });
@@ -207,6 +240,17 @@ const keys = async (p, ...ks) => { for (const k of ks) await p.keyboard.press(k)
     // reactions
     await ev(p, () => { __c.emit('data', { t: 'react', k: 'fire' }); __c.emit('data', { t: 'react', k: '<script>' }); });
     ok(await ev(p, () => document.querySelectorAll('#reacts span').length === 1 && document.querySelector('#reacts span').textContent === '🔥'), 'reactions float on the TV, unknown ones ignored');
+
+    // party stats
+    await ev(p, () => { partyStats.songs = 0; partyStats.singers = Object.create(null); ['Raehan', 'Raehan', 'Mei'].forEach((n, i) => { now = { id: 'ddddddddd0' + i, title: 'S' + i, singer: n }; start(); }); now = null; });
+    await ev(p, () => { now = { id: 'cccccccccc1', title: 'Cheer Song', singer: 'Mei' }; react('clap'); react('heart'); now = null; partyStats.champions.push({ game: 'Guess the Song', name: '<i>Jun</i>', score: 420 }); });
+    await ev(p, () => [...document.querySelectorAll('#cats button')].find((b) => b.textContent === 'Party stats').click());
+    const statsTxt = await p.textContent('#results');
+    ok((await p.textContent('#heading')).startsWith('Party stats') && /tonight\s*3(?!\d)/.test(statsTxt), 'Party stats shows songs sung tonight');
+    ok(/Raehan · 2 songs/.test(statsTxt) && statsTxt.indexOf('Raehan') < statsTxt.indexOf('Mei'), 'Party stats ranks top singers');
+    ok(statsTxt.includes('Cheer Song · 2 reactions'), 'Party stats shows the most cheered song');
+    ok(statsTxt.includes('<i>Jun</i>') && statsTxt.includes('420 pts'), 'Party stats shows game champions (escaped)');
+    ok(await ev(p, () => document.activeElement.textContent === 'Party stats'), 'focus stays on the Party stats chip');
 
     if (height === 1080) { // PeerJS recovery (slow: real 5 s retry timers)
       await ev(p, () => { const pr = __peers[0]; pr.disconnected = true; pr.reconnect = () => { pr.rc = 1; }; pr.emit('error', { type: 'network' }); });
@@ -231,11 +275,12 @@ const keys = async (p, ...ks) => { for (const k of ks) await p.keyboard.press(k)
   const p = await newPage(browser, base, { width: 1920, height: 1080, catalog: false });
   await p.goto(base + '/index.html');
   await p.waitForFunction(() => (document.querySelector('.card') || {}).textContent === 'Online Song (Karaoke)');
-  ok((await ev(p, () => document.querySelectorAll('#cats button').length)) === 16, 'falls back to online search + genre buttons');
+  ok((await ev(p, () => document.querySelectorAll('#cats button').length)) === 18, 'falls back to online search + genre buttons');
   ok(p.errs.length === 0, 'no script errors');
 
   console.log('Phone remote');
   const r = await newPage(browser, base, { width: 390, height: 844, catalog: true });
+  r.on('dialog', (d) => d.accept()); // 'Skip the current song?' confirm
   await r.goto(base + '/remote.html');
   ok(await r.isVisible('#cform'), 'no QR link: asks for the TV code');
   await r.fill('#code', 'AB12CD'); await r.click('#cform button'); await r.waitForTimeout(50);

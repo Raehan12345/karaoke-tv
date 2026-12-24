@@ -44,9 +44,16 @@ Nothing is paid. GitHub hosts and builds it, YouTube plays the videos, PeerJS li
 Replace OWNER with your GitHub username.
 
 ## Using it
-- **TV remote:** arrows move, OK picks. In a song: OK = pause, Right = skip, Back = browse while it plays. During "Next up": OK starts right away.
+- **TV remote:** arrows move, OK picks. In a song: OK = pause, Right = skip, Back = browse while it plays (press Back twice quickly to exit the app). During "Next up": OK starts right away, Back puts the song on hold. In "Up next", press OK twice to remove a song.
 - **Phone:** scan the QR code, or open `https://OWNER.github.io/karaoke-tv/remote.html` and type the code shown on the TV. Then type your name and pick songs.
 - **Phone mic:** tap **Use phone as mic** and allow the microphone. Hold the phone close to your mouth. If it squeals, lower the TV volume or move away from the TV. There's a small delay (about 0.1–0.2 s), so it's best on the same Wi-Fi as the TV.
+
+- **Mic effects:** on the phone, pick None, Echo, Reverb or Stadium.
+- **Party games:** pick **Party games** at the end of the genre row on the TV (or on a phone).
+  - **Guess the Song:** 5 rounds. A hidden clip plays and everyone answers on their phone. Faster correct answers score more.
+  - **Song Roulette:** picks a random singer and a popular song, then queues it.
+- **Party stats:** the **Party stats** chip shows songs sung tonight, top singers, the most-cheered song and game champions.
+- **Chinese search:** Traditional and Simplified characters both work (周杰倫 finds 周杰伦).
 
 ## Reliable online search (optional, free)
 For songs that aren't in the song list, the app searches online. For steady search, get a free YouTube API key:

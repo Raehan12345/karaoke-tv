@@ -10,21 +10,23 @@ from datetime import date
 # (YouTube channel id or @handle, language[, keep only titles containing this text]).
 # Channel ids never change, unlike @handles: prefer ids. Title order ("Artist - Song" or "Song - Artist")
 # is detected per channel automatically. To add a channel, add a line.
+# (channel id or @handle, language, required word in title or None, title order: 'as' = Artist - Song, 'sa' = Song - Artist)
+# Orders were checked against real titles; leave it None to auto-detect for a new channel.
 CHANNELS = [
-    ('UCwTRjvjVge51X-ILJ4i22ew', 'English'),     # Sing King
-    ('UCbqcG1rdt9LMwOJN4PyGTKg', 'English'),     # KaraFun
-    ('UCYi9TC1HC_U2kaRAK6I4FSQ', 'English'),     # Stingray Karaoke
-    ('UCrk8mp-ugqtAbjif6JARjlw', 'English'),     # Zoom Karaoke
-    ('UCutZyApGOjqhOS-pp7yAj4Q', 'Tagalog'),     # Atomic Karaoke
-    ('UCZUhx8ClCv6paFW7qi3qljg', 'Korean'),      # TJ Karaoke (TJ노래방)
-    ('UC1tk9F5-MGXEq4LWnjmrtpA', 'Japanese'),    # カラオケ歌っちゃ王
-    ('UCYoyJMIAbcQtZCi04rRfknQ', 'Indonesian'),  # Gitaris Laperan
-    ('UC_0qDCGSHbJ1jtyymix5nlw', 'Indonesian'),  # eRs Musik
-    ('UCoBZ9GbKwnNrGDAGLj9C8gg', 'Cantonese'),   # Mr.Alan
-    ('@KARAOKE_KTV', 'Mandarin'),                # K歌大聯盟KTV, official Rock Records 滾石 KTV channel
-    ('UCNlVlzpx9R0tet2YMudyLlg', 'Mandarin'),    # K歌總冠軍KTV (sister channel; some 台語 too)
-    ('UCd7PrpU3WR60jMEZu4rCqzg', 'Hokkien', 'KTV'),  # 豪記唱片 HCM Music: mixes plain MVs with "(官方KTV版)"
-    ('UCadlyNOsjdbdSzjKsnp07iQ', 'Mandarin'),    # 華語高清KTV音樂, mainland pop
+    ('UCwTRjvjVge51X-ILJ4i22ew', 'English', None, 'as'),     # Sing King
+    ('UCbqcG1rdt9LMwOJN4PyGTKg', 'English', None, 'sa'),     # KaraFun
+    ('UCYi9TC1HC_U2kaRAK6I4FSQ', 'English', None, 'as'),     # Stingray Karaoke
+    ('UCrk8mp-ugqtAbjif6JARjlw', 'English', None, 'as'),     # Zoom Karaoke
+    ('UCutZyApGOjqhOS-pp7yAj4Q', 'Tagalog', None, 'sa'),     # Atomic Karaoke
+    ('UCZUhx8ClCv6paFW7qi3qljg', 'Korean', None, 'sa'),      # TJ Karaoke (TJ노래방)
+    ('UC1tk9F5-MGXEq4LWnjmrtpA', 'Japanese', None, 'sa'),    # カラオケ歌っちゃ王
+    ('UCYoyJMIAbcQtZCi04rRfknQ', 'Indonesian', None, 'sa'),  # Gitaris Laperan
+    ('UC_0qDCGSHbJ1jtyymix5nlw', 'Indonesian', None, 'sa'),  # eRs Musik
+    ('UCoBZ9GbKwnNrGDAGLj9C8gg', 'Cantonese', 'KTV', 'as'),   # Mr.Alan
+    ('@KARAOKE_KTV', 'Mandarin', None, 'as'),                # K歌大聯盟KTV, official Rock Records 滾石 KTV channel
+    ('UCNlVlzpx9R0tet2YMudyLlg', 'Mandarin', None, 'as'),    # K歌總冠軍KTV (sister channel; some 台語 too)
+    ('UCd7PrpU3WR60jMEZu4rCqzg', 'Hokkien', 'KTV', 'as'),  # 豪記唱片 HCM Music: mixes plain MVs with "(官方KTV版)"
+    ('UCadlyNOsjdbdSzjKsnp07iQ', 'Mandarin', None, 'as'),    # 華語高清KTV音樂, mainland pop
 ]
 MAX_PER_CHANNEL = 15000  # newest first; keeps catalog.json small enough for TVs
 CHANNEL_TIMEOUT = 600    # seconds; a stuck channel keeps what it got so far, the rest still run
@@ -52,10 +54,16 @@ def split(title):
     style = re.search(r"(?i)^(.*?)\s*[(\[]?\s*in the style of\s+['\"]?([^)\]'\"]+)", title)
     if style:                                                     # "Perfect (In the Style of 'Ed Sheeran')"
         return (style.group(1).strip(' -'), style.group(2).strip()) if style.group(1).strip(' -') else None
-    t = re.sub(r'(?i)^\s*(karaoke|ktv)\s*[:|\-–]\s*', '', title)  # "KARAOKE: Song - Artist"
+    t = re.sub(r'(?i)^\s*(karaoke|ktv)\b\s*[:|\-–]?\s*', '', title)  # "KARAOKE: Song - Artist", "Karaoke Kisinan 2 - Masdddho"
     t = re.split(r'\s[|｜]|♫|❤', t)[0]                          # "Perfect - Ed Sheeran | Karaoke Version | KaraFun"
     t = re.sub(r'[(\[（【][^)\]）】]*[)\]）】]', ' ', t)            # (Karaoke Version), [TJ노래방], 【カラオケ】
     t = re.sub(r'(^|\s)@\S+', ' ', t).replace('#', ' ')          # "@channel", "#江美麗-沁心"
+    t = re.sub('[「」『』]|的複本', ' ', t)                          # "「周慧敏 - 如果你知我苦衷」的複本"
+    t = re.sub(r'(?i)\bwith lyrics( on screen)?\b.*$', '', t)      # "... with Lyrics On Screen" (Zoom)
+    t = re.sub(r'(?i)\b(1080p|720p|4k|60 ?fps|hd)\b', ' ', t)      # "1080p HD"
+    t = re.sub(r'(?i)\bnada\s+(pria|wanita|cowok|cewek|rendah|tinggi)\b', ' ', t)  # Indonesian male/female key
+    if re.search('[%s\u3040-\u30ff]' % HAN, t):                 # "You and Me and Time/松田聖子"
+        t = re.sub(r'\s*/\s*', ' / ', t)
     # not \b: 原 in "KTV原版" is a word character too
     t = re.sub(r'(?i)(?<![a-z])(karaoke|instrumental|ktv)(?![a-z]).*$', '', t)  # "... - Karaoke Version from Zoom Karaoke"
     t = re.sub(r'(?i)\b((fe)?male|lower|higher|low|high)\s+key\b.*$', '', t)  # "... FEMALE KEY"
@@ -135,14 +143,15 @@ def fetch(cid):
 def assemble(channel_rows):
     """[(lang, [(vid, (left, right))])] -> songs [[id, artist, song, lang]]: oriented, one spelling per artist,
     one video per artist+song (the first channel listed wins)."""
-    big = [rows for _, rows in channel_rows if len(rows) >= 30]
+    channel_rows = [(c + (None,))[:3] for c in channel_rows]
     known = set()
-    for rows in big:
-        first = orient([p for _, p in rows])
-        known |= set((l if first else r).lower() for _, (l, r) in rows)
+    for _, rows, order in channel_rows:
+        if order or len(rows) >= 30:
+            first = order == 'as' if order else orient([p for _, p in rows])
+            known |= set((l if first else r).lower() for _, (l, r) in rows)
     raw = []
-    for lang, rows in channel_rows:
-        first = orient([p for _, p in rows], known)
+    for lang, rows, order in channel_rows:
+        first = order == 'as' if order else orient([p for _, p in rows], known)
         raw += [[vid, l, r, lang] if first else [vid, r, l, lang] for vid, (l, r) in rows]
     # "ED SHEERAN" and "Ed Sheeran" -> the most common spelling, preferring one that isn't all capitals
     forms = Counter(s[1] for s in raw)
@@ -168,7 +177,7 @@ def main():
         old = {}
     channel_rows, seen = [], set()
     for ch in CHANNELS:
-        cid, lang, must = (tuple(ch) + (None,))[:3]
+        cid, lang, must, order = (tuple(ch) + (None, None))[:4]
         rows = []
         for line in fetch(cid).splitlines():
             vid, _, title = line.partition('\t')
@@ -178,7 +187,7 @@ def main():
             if len(vid) == 11 and vid not in seen and pair:
                 seen.add(vid)
                 rows.append((vid, pair))
-        channel_rows.append((lang, rows))
+        channel_rows.append((lang, rows, order))
         print('%s (%s): %d songs' % (cid, lang, len(rows)))
     songs = assemble(channel_rows)
     floor = max(100, len(old.get('songs', [])) // 2)  # a mostly-failed run must not wipe a good catalog
@@ -236,6 +245,17 @@ def selftest():
         ('黄霄云 - 星辰大海 ❤️ 好聽', ('黄霄云', '星辰大海')),
         ('晴天', None),
     ]
+    cases += [
+        ('Mystify - INXS | Karaoke Version | KaraFun', ('Mystify', 'INXS')),
+        ('Sombr - Back To Friends (Karaoke Version) with Lyrics On Screen', ('Sombr', 'Back To Friends')),
+        ('【カラオケ】You and Me and Time/松田聖子', ('You and Me and Time', '松田聖子')),
+        ('【ガイドなし】You and Me and Time/松田聖子【カラオケ】', ('You and Me and Time', '松田聖子')),
+        ('Karaoke Kisinan 2 Nada Pria - Masdddho (Karaoke Dangdut Tanpa Vocal)', ('Kisinan 2', 'Masdddho')),
+        ('「周慧敏 - 如果你知我苦衷 KTV (On Vocal) (Upscale 1080P 60FPS)」的複本', ('周慧敏', '如果你知我苦衷')),
+        ('陳思安 - 傷心尾班車【KTV導唱字幕】1080p HD', ('陳思安', '傷心尾班車')),
+        ('[TJ노래방] 수채화(Band Ver.) - 강다니엘 / TJ Karaoke', ('수채화', '강다니엘')),
+        ('AC/DC - Back In Black (Karaoke Version)', ('AC/DC', 'Back In Black')),
+    ]
     for title, want in cases:
         got = split(title)
         assert got == want, (title, got, want)
@@ -250,7 +270,7 @@ def selftest():
     assert ['bbbbbbbbbbb', 'Artist 3', 'New One', 'English'] in rows     # small channel oriented artist-first via known artists
     assert all(r[1] != 'ARTIST 0' for r in rows)                        # one spelling per artist
     assert lead_artist('Ed Sheeran ft. Beyonce') == 'Ed Sheeran'
-    assert all(len(ch) in (2, 3) and (ch[0].startswith('UC') or ch[0].startswith('@')) for ch in CHANNELS)
+    assert all(len(ch) in (2, 3, 4) and (len(ch) < 4 or ch[3] in ('as', 'sa', None)) and (ch[0].startswith('UC') or ch[0].startswith('@')) for ch in CHANNELS)
     print('selftest ok')
 
 
