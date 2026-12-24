@@ -243,7 +243,14 @@ function catalogSearch(q) {
 }
 // catalog first (instant, no key); online YouTube search only when the catalog has no match
 function search(q) {
-  return catalogReady.then(function () { var hits = catalogSearch(q); return hits.length ? hits : onlineSearch(q); });
+  return catalogReady.then(function () { return embeddable(catalogSearch(q)); }).then(function (hits) { return hits.length ? hits : onlineSearch(q).then(embeddable); });
+}
+// YouTube's oEmbed answers 401 when the owner blocks playback outside youtube.com (all of Sing King): such songs could
+// only fail with error 150 and be skipped, so don't offer them. oEmbed unreachable: keep the song.
+function embeddable(list) {
+  return Promise.all(list.map(function (s) {
+    return fetch('https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D' + s.id).then(function (r) { return r.status === 401 ? null : s; }, function () { return s; });
+  })).then(function (l) { return l.filter(Boolean); });
 }
 function onlineSearch(q) {
   // Chinese karaoke videos are labelled KTV, not karaoke

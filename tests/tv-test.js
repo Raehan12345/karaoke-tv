@@ -63,7 +63,8 @@ async function newPage(browser, base, { width, height, catalog }) {
     if (u.includes('instances.json')) return r.fulfill({ json: [['dead.test', { type: 'https', api: true, cors: true }], ['inv.test', { type: 'https', api: true, cors: true }]] });
     if (u.includes('dead.test')) return r.fulfill({ status: 500, body: 'down' });
     if (u.includes('inv.test/api/v1/search') && u.includes('nothingfound')) return r.fulfill({ json: [] });
-    if (u.includes('inv.test/api/v1/search')) return r.fulfill({ json: [{ type: 'video', videoId: 'onlineVid01', title: 'Online Song (Karaoke)' }] });
+    if (u.includes('inv.test/api/v1/search')) return r.fulfill({ json: [{ type: 'video', videoId: 'blockedVid1', title: 'Blocked Song (Karaoke)' }, { type: 'video', videoId: 'onlineVid01', title: 'Online Song (Karaoke)' }] });
+    if (u.includes('youtube.com/oembed')) return r.fulfill(u.includes('blockedVid1') ? { status: 401, body: 'Unauthorized' } : { json: {} });
     if (/fonts\.(googleapis|gstatic)/.test(u)) return r.continue();
     return r.fulfill({ status: 404, body: '' }); // QR images, thumbnails: not needed
   });
@@ -148,6 +149,7 @@ const keys = async (p, ...ks) => { for (const k of ks) await p.keyboard.press(k)
     await p.fill('#q', 'zzz unknown'); await keys(p, 'Enter');
     await p.waitForFunction(() => (document.querySelector('.card') || {}).textContent === 'Online Song (Karaoke)');
     ok(true, 'unknown song falls back to online search, skipping a dead server');
+    ok(await ev(p, () => document.querySelectorAll('.card').length === 1), 'videos whose owner blocks embedding (oEmbed 401) are not offered');
 
     // phone remote protocol (fake PeerJS connection)
     await ev(p, () => { window.__c = new Conn(); __peers[0].emit('connection', __c); });

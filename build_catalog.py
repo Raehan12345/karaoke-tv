@@ -13,7 +13,7 @@ from datetime import date
 # (channel id or @handle, language, required word in title or None, title order: 'as' = Artist - Song, 'sa' = Song - Artist)
 # Orders were checked against real titles; leave it None to auto-detect for a new channel.
 CHANNELS = [
-    ('UCwTRjvjVge51X-ILJ4i22ew', 'English', None, 'as'),     # Sing King
+    # not Sing King (UCwTRjvjVge51X-ILJ4i22ew): it blocks playback on other sites, so every song fails with error 150
     ('UCbqcG1rdt9LMwOJN4PyGTKg', 'English', None, 'sa'),     # KaraFun
     ('UCYi9TC1HC_U2kaRAK6I4FSQ', 'English', None, 'as'),     # Stingray Karaoke
     ('UCrk8mp-ugqtAbjif6JARjlw', 'English', None, 'as'),     # Zoom Karaoke
