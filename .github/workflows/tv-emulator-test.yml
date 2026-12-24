@@ -1,0 +1,53 @@
+# Plays real YouTube videos in the Android TV app inside an emulator and reports why they fail (by hand: Actions > Run workflow).
+name: TV emulator test
+on: workflow_dispatch
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { label: tv30, api: 30, target: android-tv, arch: x86 }
+          - { label: phone34, api: 34, target: google_apis, arch: x86_64 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Pick test videos
+        run: bash tests/emulator/vids.sh >> $GITHUB_ENV
+      - uses: reactivecircus/android-emulator-runner@v2
+        env: { LABEL: '${{ matrix.label }}' }
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: ${{ matrix.arch }}
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-boot-anim -camera-back none
+          script: bash tests/emulator/run.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: 'emu-${{ matrix.label }}', path: out/ }
+  desktop:  # control: same page in desktop Chrome on the same runner network (rules out YouTube blocking GitHub's IPs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - run: bash tests/emulator/vids.sh >> $GITHUB_ENV
+      - run: |
+          mkdir -p out/desktop
+          xvfb-run -a google-chrome --no-first-run --no-default-browser-check --user-data-dir=/tmp/chr --remote-debugging-port=9222 \
+            --autoplay-policy=no-user-gesture-required https://raehan12345.github.io/karaoke-tv/ > out/desktop/chrome.log 2>&1 &
+          sleep 15
+          node tests/emulator/cdp.js 9222 out/desktop
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: emu-desktop, path: out/ }
