@@ -149,11 +149,11 @@ async function deployed() { // the live site must serve this checkout's phone + 
     wk = await wctx.newPage(); wk.on('pageerror', (e) => console.log('phone pageerror', e.message)); wk.on('console', (m) => /error/i.test(m.type()) && console.log('phone console', m.text()));
     await wk.goto(remoteUrl);
   } else {
-  drv = spawn('safaridriver', ['-p', '4444'], { stdio: 'inherit' }); await sleep(5000);
   // real host addresses (no mDNS names) so the simulator and the TV browser on the same Mac find each other directly
   const caps = { browserName: 'safari', platformName: 'iOS', 'safari:useSimulator': true, 'safari:deviceType': 'iPhone', 'webkit:WebRTC': { DisableICECandidateFiltering: true } };
   let ses;
-  for (const extra of [{ 'safari:deviceUDID': UDID }, {}, { 'safari:deviceUDID': UDID }]) {
+  for (const extra of [{ 'safari:deviceUDID': UDID }, { 'safari:deviceUDID': UDID }, {}, { 'safari:deviceUDID': UDID }]) {
+    if (!drv || drv.exitCode !== null) { drv = spawn('safaridriver', ['-p', '4444'], { stdio: 'inherit' }); await sleep(5000); } // it can exit after a failed attempt
     try { ses = await wd('POST', '/session', { capabilities: { alwaysMatch: Object.assign({}, caps, extra) } }); break; } catch (e) { console.log('session attempt failed:', String(e).slice(0, 300)); await sleep(5000); }
   }
   if (!ses) throw new Error('no Safari WebDriver session');
