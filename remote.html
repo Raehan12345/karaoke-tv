@@ -46,7 +46,7 @@
   <p class="muted">Hold the phone like a mic, close to your mouth. If it squeals, turn the TV volume down or step away from the TV. Keep this page open while singing.</p>
   <div class="row"><button id="measure">⏱ Measure delay</button></div>
   <p id="measured" class="muted"></p>
-  <p class="muted">iPhone tip: while the mic is live, open Control Center → Mic Mode → Standard (not Voice Isolation or Automatic). Keep the phone on the same Wi-Fi as the TV, turn on the TV's Game mode and use the TV speakers (Bluetooth speakers and soundbars add delay).</p>
+  <p class="muted">iPhone tip: while the mic is live, open Control Center → Mic Mode → Standard (Voice Isolation and Automatic make you sound like a phone call; Wide Spectrum is greyed out for websites, that’s normal). Keep the phone on the same Wi-Fi as the TV, turn on the TV's Game mode and use the TV speakers (Bluetooth speakers and soundbars add delay).</p>
 </div>
 <div class="row" id="reacts"><button data-r="clap">👏</button><button data-r="heart">❤️</button><button data-r="fire">🔥</button><button data-r="party">🎉</button></div>
 
@@ -271,7 +271,9 @@ $('#mic').onclick = function () {
   $('#mic').disabled = true; // the permission prompt can take a while: no double start
   // made inside the tap: iPhones only let a page start audio from a tap
   if (AC && window.AudioWorkletNode && !micCtx) try { micCtx = new AC({ latencyHint: 'interactive' }); micCtx.resume(); } catch (e) { micCtx = null; }
-  audioSession('record'); // Safari 16.4+: a recording session, not a phone call (no voice processing / ducking)
+  // iOS puts any page that records into a voice-chat session anyway ('record' isn't a type Safari knows, so it was ignored).
+  // Ask for it up front, before the AudioContext starts, so starting the mic doesn't switch the session under the running audio.
+  audioSession('play-and-record');
   // the mic is opened once and kept until the page closes: iPhones run a voice processor for the first seconds of every new capture
   var live = micKeep && micKeep.getAudioTracks().some(function (t) { return t.readyState === 'live'; });
   (live ? Promise.resolve(micKeep) : openMic()).then(function (st) {
@@ -361,8 +363,6 @@ function startMicLink() {
   pcm = link; link.dc.binaryType = 'arraybuffer';
   var fallback = function () { if (pcm === link && !link.ok) { dropPcm(); if (conn && conn.open) conn.send({ t: 'micoff' }); startCall(); } };
   link.timer = setTimeout(fallback, 4000);
-  // iPhone: if Safari won't run Web Audio in a 'record' session, the mic worklet stays silent: allow playback and retry
-  setTimeout(function () { if (pcm === link && !link.got && navigator.audioSession && navigator.audioSession.type === 'record') { audioSession('auto'); micCtx.resume(); } }, 1500);
   sendVol(); sendFx(); showLink(); linkCheck();
   if (micCtx.state === 'suspended') micCtx.resume();
   micCtx.mod = micCtx.mod || micCtx.audioWorklet.addModule('mic-worklet.js');

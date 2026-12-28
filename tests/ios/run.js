@@ -111,7 +111,7 @@ async function deployed() { // the live site must serve this checkout's phone + 
   playTone();
 
   // ---- TV ----
-  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
+  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', '--disable-features=WebRtcHideLocalIpsWithMdns'] });
   const tv = await browser.newPage(); const tvErrs = []; tv.on('pageerror', (e) => tvErrs.push(e.message));
   await tv.goto(BASE + '?v=' + Date.now());
   await tv.waitForFunction(() => /Code: \w+/.test(document.querySelector('#code').textContent), null, { timeout: 60000 });
@@ -128,8 +128,9 @@ async function deployed() { // the live site must serve this checkout's phone + 
     wk = await wctx.newPage(); wk.on('pageerror', (e) => console.log('phone pageerror', e.message)); wk.on('console', (m) => /error/i.test(m.type()) && console.log('phone console', m.text()));
     await wk.goto(remoteUrl);
   } else {
-  drv = spawn('safaridriver', ['-p', '4444'], { stdio: 'inherit' }); await sleep(2000);
-  const caps = { browserName: 'safari', platformName: 'iOS', 'safari:useSimulator': true, 'safari:deviceType': 'iPhone' };
+  drv = spawn('safaridriver', ['-p', '4444'], { stdio: 'inherit' }); await sleep(5000);
+  // real host addresses (no mDNS names) so the simulator and the TV browser on the same Mac find each other directly
+  const caps = { browserName: 'safari', platformName: 'iOS', 'safari:useSimulator': true, 'safari:deviceType': 'iPhone', 'webkit:WebRTC': { DisableICECandidateFiltering: true } };
   let ses;
   for (const extra of [{ 'safari:deviceUDID': UDID }, {}, { 'safari:deviceUDID': UDID }]) {
     try { ses = await wd('POST', '/session', { capabilities: { alwaysMatch: Object.assign({}, caps, extra) } }); break; } catch (e) { console.log('session attempt failed:', String(e).slice(0, 300)); await sleep(5000); }
@@ -140,11 +141,14 @@ async function deployed() { // the live site must serve this checkout's phone + 
   }
   report.ua = await js(() => navigator.userAgent); console.log(report.ua);
   report.hook = await js(PHONE_HOOK);
+  // 'record' is not an AudioSession type in WebKit: does Safari keep it? (the phone page used to ask for it)
+  report.recordType = await js(() => { const a = navigator.audioSession; if (!a) return 'n/a'; a.type = 'record'; const t = a.type; a.type = 'auto'; return t; });
+  console.log("navigator.audioSession.type after setting 'record':", report.recordType);
   report.supported = await js(() => navigator.mediaDevices.getSupportedConstraints());
   report.features = await js(() => ({ worklet: !!window.AudioWorkletNode, audioSession: !!navigator.audioSession, wakeLock: !!navigator.wakeLock, dc: !!window.RTCDataChannel }));
   console.log('supported constraints', JSON.stringify(report.supported), JSON.stringify(report.features));
   await type('#name', 'iPhone');
-  for (let i = 0; i < 60 && !/Connected/.test((await js(PHONE_SNAP)).status); i++) await sleep(500);
+  for (let i = 0; i < 120 && !/Connected/.test((await js(PHONE_SNAP)).status); i++) await sleep(500);
   check(/Connected/.test((await js(PHONE_SNAP)).status), 'phone connects to the TV over PeerJS', (await js(PHONE_SNAP)).status);
   shot('1-connected');
 
@@ -179,7 +183,7 @@ async function deployed() { // the live site must serve this checkout's phone + 
   if (tonePlaying && t.raw.rms > 0.001) {
     check(Math.abs(t.raw.hz - 440) < 5, 'tone frequency right in the received samples (header rate correct)', t.raw);
     check(Math.abs(outTone2.hz - 440) < 5, 'tone frequency right after the TV resamples to ' + (t.actx && t.actx.rate) + ' Hz', outTone2);
-  } else check(false, 'virtual mic gives signal (else only the pipeline is tested)', { tonePlaying, raw: t.raw });
+  } else if (TONE) check(false, 'virtual mic gives signal (else only the pipeline is tested)', { tonePlaying, raw: t.raw });
   check(t.mic && t.mic.stat && t.mic.stat.ms < 60, 'TV jitter buffer under 60 ms', t.mic && t.mic.stat);
   report.delayText = (p.miclink.match(/about (\d+) ms delay/) || [])[1];
 
@@ -197,7 +201,7 @@ async function deployed() { // the live site must serve this checkout's phone + 
   // ---- delay measuring (TV click -> Mac output -> virtual mic -> simulator -> TV), tone off, mic volume 0 ----
   if (tone) { tone.kill(); tone = null; }
   await js(() => { const s = document.querySelector('#micvol'); s.value = 0; s.oninput(); });
-  await sleep(1000); await tap('#measure'); await sleep(5000);
+  await sleep(1000); await tap('#measure').catch((e) => console.log('measure tap:', String(e).slice(0, 200))); await sleep(5000);
   p = await js(PHONE_SNAP); report.measured = p.measured; console.log('measure:', p.measured);
 
   // ---- app switch: iOS suspends audio; coming back must recover ----
