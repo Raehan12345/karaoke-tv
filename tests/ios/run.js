@@ -17,7 +17,10 @@ const save = () => fs.writeFileSync(path.join(OUT, 'ios-report.json'), JSON.stri
 // ---- WebDriver over plain HTTP ----
 const WD = 'http://127.0.0.1:4444'; let sid = '';
 async function wd(method, p, body) {
-  const r = await fetch(WD + p, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  let r;
+  for (let i = 0; ; i++) { // safaridriver sometimes drops an idle keep-alive connection: retry on a fresh one
+    try { r = await fetch(WD + p, { method, headers: { 'content-type': 'application/json', connection: 'close' }, body: body ? JSON.stringify(body) : undefined }); break; } catch (e) { if (i >= 3) throw e; await sleep(1000); }
+  }
   const j = await r.json().catch(() => ({}));
   if (!r.ok || (j.value && j.value.error)) throw new Error(method + ' ' + p + ': ' + JSON.stringify(j.value || j).slice(0, 500));
   return j.value;
