@@ -30,7 +30,20 @@ const S = (p) => '/session/' + sid + p;
 const WK = process.env.PHONE === 'webkit'; let wk = null;
 const el = async (css) => Object.values(await wd('POST', S('/element'), { using: 'css selector', value: css }))[0];
 const js = (fn) => WK ? wk.evaluate(fn) : wd('POST', S('/execute/sync'), { script: 'return (' + fn + ').apply(null, arguments)', args: [] });
-const tap = async (css) => WK ? wk.click(css) : wd('POST', S('/element/' + await el(css) + '/click'), {});
+// WebDriver click; if the page saw no click (iOS: mouse events may not land), a W3C touch tap at the element instead
+const tap = async (css) => {
+  if (WK) return wk.click(css);
+  const id = await el(css), before = await js(() => (window.__p || {}).clicks || 0);
+  await wd('POST', S('/element/' + id + '/click'), {});
+  await sleep(300);
+  if (await js(() => (window.__p || {}).clicks || 0) > before) return;
+  console.log('no click event from element/click on ' + css + ': trying a touch tap');
+  const origin = { 'element-6066-11e4-a52e-4f735466cecf': id };
+  await wd('POST', S('/actions'), { actions: [{ type: 'pointer', id: 'finger', parameters: { pointerType: 'touch' }, actions: [
+    { type: 'pointerMove', duration: 0, origin, x: 0, y: 0 }, { type: 'pointerDown', button: 0 }, { type: 'pause', duration: 80 }, { type: 'pointerUp', button: 0 }] }] });
+  await sleep(300);
+  console.log('clicks after touch tap:', await js(() => (window.__p || {}).clicks || 0) - before);
+};
 const type = async (css, text) => WK ? wk.fill(css, text) : wd('POST', S('/element/' + await el(css) + '/value'), { text });
 const shot = (name) => { try { if (WK) wk.screenshot({ path: `${OUT}/${name}.png` }); else execSync(`xcrun simctl io ${UDID} screenshot ${OUT}/${name}.png`, { stdio: 'ignore' }); } catch (e) { /* no screenshot */ } };
 
@@ -79,6 +92,7 @@ const PHONE_HOOK = () => {
   if (window.__p) return 'already';
   const P = window.__p = { errs: [], gum: [], gumErr: [], sent: 0, sendT: [], states: [] };
   window.addEventListener('error', (e) => P.errs.push(String(e.message) + ' @' + e.lineno));
+  P.clicks = 0; document.addEventListener('click', (e) => { P.clicks++; P.lastClick = (e.target.id || e.target.tagName) + (e.isTrusted ? '' : ' (untrusted)'); }, true);
   window.addEventListener('unhandledrejection', (e) => P.errs.push('rejection: ' + (e.reason && (e.reason.name + ' ' + e.reason.message))));
   const md = navigator.mediaDevices, g = md.getUserMedia.bind(md);
   md.getUserMedia = (c) => { P.gum.push(JSON.stringify(c)); return g(c).catch((e) => { P.gumErr.push(e.name + ': ' + e.message); throw e; }); };
@@ -91,7 +105,7 @@ const PHONE_SNAP = () => {
   const P = window.__p || {}, t = P.sendT || [], iv = []; for (let i = 1; i < t.length; i++) iv.push(t[i] - t[i - 1]);
   const tr = micStream && micStream.getAudioTracks()[0], keep = micKeep && micKeep.getAudioTracks()[0];
   return { miclink: document.querySelector('#miclink').textContent, status: document.querySelector('#status').textContent, measured: (document.querySelector('#measured') || {}).textContent,
-    mic: document.querySelector('#mic').textContent, ctx: micCtx ? { state: micCtx.state, rate: micCtx.sampleRate, base: micCtx.baseLatency, out: micCtx.outputLatency } : null,
+    mic: document.querySelector('#mic').textContent, clicks: P.clicks, lastClick: P.lastClick, ctx: micCtx ? { state: micCtx.state, rate: micCtx.sampleRate, base: micCtx.baseLatency, out: micCtx.outputLatency } : null,
     session: navigator.audioSession ? navigator.audioSession.type : 'n/a', pcm: pcm ? { ok: pcm.ok, got: !!pcm.got } : null, call: !!micCall,
     track: tr ? Object.assign({ state: tr.readyState, muted: tr.muted, label: tr.label }, tr.getSettings()) : keep ? { kept: keep.readyState } : null,
     sent: P.sent, sendIv: iv.length ? { avg: +(iv.reduce((a, b) => a + b, 0) / iv.length).toFixed(2), max: +Math.max.apply(null, iv).toFixed(1) } : null,
@@ -151,12 +165,14 @@ async function deployed() { // the live site must serve this checkout's phone + 
   report.features = await js(() => ({ worklet: !!window.AudioWorkletNode, audioSession: !!navigator.audioSession, wakeLock: !!navigator.wakeLock, dc: !!window.RTCDataChannel }));
   console.log('supported constraints', JSON.stringify(report.supported), JSON.stringify(report.features));
   await type('#name', 'iPhone');
+  await js(() => { document.activeElement.blur(); return document.querySelector('#name').value; }).then((v) => console.log('name field:', v)); // hide the keyboard (it covers the mic button)
   for (let i = 0; i < 120 && !/Connected/.test((await js(PHONE_SNAP)).status); i++) await sleep(500);
   check(/Connected/.test((await js(PHONE_SNAP)).status), 'phone connects to the TV over PeerJS', (await js(PHONE_SNAP)).status);
   shot('1-connected');
 
   // ---- start the mic ----
   await tap('#mic');
+  console.log('after mic tap:', JSON.stringify(await js(() => ({ mic: document.querySelector('#mic').textContent, clicks: __p.clicks, last: __p.lastClick, status: document.querySelector('#status').textContent }))));
   const tStart = Date.now();
   let p, t;
   for (let i = 0; i < 20; i++) {
