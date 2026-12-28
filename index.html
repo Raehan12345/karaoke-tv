@@ -272,8 +272,11 @@ function pcmIn(c, ab) {
   }
   if (a.node) a.node.port.postMessage(ab, [ab]);
 }
-// delay the TV adds after a packet arrives (buffer + output, as far as the browser knows; the app's AudioTrack keeps ~20-40 ms)
-function tvBuf(a) { return a.native ? 30 : (a.stat ? a.stat.ms : 0) + (actx ? ((actx.baseLatency || 0) + (actx.outputLatency || 0)) * 1000 : 0); }
+// delay the TV adds after a packet arrives (buffer + output): the app measures its AudioTrack; else what the browser knows
+function tvBuf(a) {
+  if (a.native) { try { var s = JSON.parse(KaraokeAudio.stats(a.c.peer)); if (s && s.latencyMs != null) return s.latencyMs; } catch (e) { /* older app */ } return 40; }
+  return (a.stat ? a.stat.ms : 0) + (actx ? ((actx.baseLatency || 0) + (actx.outputLatency || 0)) * 1000 : 0);
+}
 function nativeStop(id) { try { KaraokeAudio.stop(id); } catch (e) { /* app without it */ } }
 
 // mic sound, per packet, in place: Studio compressor, echo, reverb (4 combs + 2 allpasses, Freeverb style),
@@ -322,7 +325,7 @@ function playClick() {
       var s = clickPcm(48000), b = new Int16Array(s.length), i;
       for (i = 0; i < s.length; i++) b[i] = s[i] * 32767;
       for (i = 0; i < 3; i++) KaraokeAudio.write('click', 48000, 1, btoa(String.fromCharCode.apply(null, new Uint8Array(b.buffer, i * 960, 960))));
-      setTimeout(function () { nativeStop('click'); }, 1500);
+      nativeStop('click'); // plays it out now (a track only starts by itself once its buffer is full), then frees it
       return true;
     } catch (e) { /* use Web Audio */ }
   }
@@ -343,7 +346,7 @@ function measure(c) {
     var m = a.meas; a.meas = null;
     if (!c.open) return;
     if (!(m.best > 0.05 && m.best > 4 * m.base)) return c.send({ t: 'measured', err: 'Couldn\u2019t hear the TV\u2019s click. Turn the TV up, hold the phone near it, keep quiet and try again.' });
-    var res = { t: 'measured', ms: Math.round(m.at), net: a.rtt == null ? null : Math.round(a.rtt / 2), buf: Math.round(a.native ? 30 : a.stat ? a.stat.ms : 0), relay: !!a.relay };
+    var res = { t: 'measured', ms: Math.round(m.at), net: a.rtt == null ? null : Math.round(a.rtt / 2), buf: Math.round(tvBuf(a)), relay: !!a.relay };
     c.send(res); toast('Mic delay test: ' + res.ms + ' ms round trip');
   }, 1500);
 }

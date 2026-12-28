@@ -174,44 +174,72 @@ jobs:
               @Override
               protected void onResume() { super.onResume(); paused = false; web.onResume(); web.evaluateJavascript("window.tvResume&&tvResume()", null); }
 
-              // Low-latency phone mics (Android 8+). With no mic effect the page hands each phone's 10 ms PCM packets here
-              // and they play on a low-latency AudioTrack (one per phone; Android mixes them), skipping Web Audio's buffering.
+              // Low-latency phone mics (Android 8+). The page hands each phone's 10 ms PCM packets here (effects and volume
+              // already applied) and they play on an AudioTrack per phone at the output's own sample rate (Android mixes them).
+              // The cushion adapts like a jitter buffer: starts at the output's period + 20 ms (>= 40 ms), grows 5 ms when the
+              // track runs dry, creeps back when steady; anything queued beyond cushion + 10 ms is stale and is dropped,
+              // so delay never builds up (hard cap: cushion + 30 ms).
               private final HashMap<String, Mic> mics = new HashMap<>();
               private volatile boolean paused;
-              private static class Mic { AudioTrack t; int rate, under, queued, drops; float vol = -1; long written; double rms, peak; }
+              private static class Mic {
+                  AudioTrack t; int rate, out, under, drops, cushion, floor; float vol = -1; long written, head, moved, calm, grown; double rms, peak, q, pos; short last;
+              }
               private void micsOff() { paused = true; synchronized (mics) { for (Mic m : mics.values()) m.t.release(); mics.clear(); } }
+              private int prop(String k, int def) { try { return Integer.parseInt(((AudioManager) getSystemService(AUDIO_SERVICE)).getProperty(k)); } catch (Exception e) { return def; } }
+              private Mic track(int rate) {
+                  Mic m = new Mic(); m.rate = rate;
+                  m.out = prop(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE, rate); // other rates go through the mixer's resampler: no fast path
+                  int burst = prop(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER, m.out / 100);
+                  m.floor = Math.max(m.out / 50, burst + m.out / 100);
+                  m.cushion = Math.max(m.out / 25, burst + m.out / 50);
+                  m.t = new AudioTrack.Builder()
+                      .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                      .setAudioFormat(new AudioFormat.Builder().setSampleRate(m.out).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                      .setTransferMode(AudioTrack.MODE_STREAM)
+                      .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                      .setBufferSizeInBytes(Math.max(AudioTrack.getMinBufferSize(m.out, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT), m.out / 2)) // room for 250 ms
+                      .build();
+                  m.t.setBufferSizeInFrames(m.cushion + m.out / 33);
+                  return m;
+              }
+              private static short[] resample(Mic m, short[] in) { // linear, continuous across packets
+                  if (m.out == m.rate) return in;
+                  double step = (double) m.rate / m.out; short[] o = new short[(int) ((in.length - m.pos) / step) + 2]; int k = 0;
+                  for (; m.pos < in.length - 1; m.pos += step) { int i = (int) Math.floor(m.pos); double a = i < 0 ? m.last : in[i]; o[k++] = (short) (a + (in[i + 1] - a) * (m.pos - i)); }
+                  m.pos -= in.length; m.last = in[in.length - 1];
+                  return java.util.Arrays.copyOf(o, k);
+              }
               private class MicOut {
                   @JavascriptInterface
                   public void write(String id, int rate, float vol, String b64) {
                       if (paused) return; // Home pressed: stay silent
-                      byte[] pcm = Base64.decode(b64, Base64.DEFAULT);
+                      byte[] b = Base64.decode(b64, Base64.DEFAULT);
+                      short[] in = new short[b.length / 2];
+                      java.nio.ByteBuffer.wrap(b).order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(in);
+                      if (in.length < 2) return;
                       synchronized (mics) {
                           Mic m = mics.get(id);
-                          if (m == null || m.rate != rate) {
-                              if (m != null) m.t.release();
-                              m = new Mic(); m.rate = rate;
-                              int min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
-                              m.t = new AudioTrack.Builder()
-                                  .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-                                  .setAudioFormat(new AudioFormat.Builder().setSampleRate(rate).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-                                  .setTransferMode(AudioTrack.MODE_STREAM)
-                                  .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-                                  .setBufferSizeInBytes(Math.max(min, rate / 5)) // room for 100 ms...
-                                  .build();
-                              m.t.setBufferSizeInFrames(rate / 25); // ...but never more than ~40 ms queued: extra is dropped, not delayed
-                              mics.put(id, m);
-                          }
+                          if (m == null || m.rate != rate) { if (m != null) m.t.release(); m = track(rate); mics.put(id, m); }
                           if (m.vol != vol) { m.t.setVolume(vol); m.vol = vol; }
-                          int u = m.t.getUnderrunCount();
-                          if (u != m.under) { m.under = u; m.t.pause(); m.t.flush(); m.queued = 0; } // ran dry (Wi-Fi hiccup): rebuild a 20 ms cushion
-                          int n = m.t.write(pcm, 0, pcm.length, AudioTrack.WRITE_NON_BLOCKING);
-                          if (n > 0) m.written += n / 2;
-                          if (n < pcm.length) m.drops++;
-                          level(m, pcm);
-                          if (m.t.getPlayState() != AudioTrack.PLAYSTATE_PLAYING && ++m.queued >= 2) m.t.play();
+                          short[] s = resample(m, in);
+                          long now = android.os.SystemClock.uptimeMillis();
+                          int u = m.t.getUnderrunCount(), c = m.cushion;
+                          if (u != m.under) { m.under = u; m.calm = now; if (now - m.grown > 250) { m.grown = now; c = Math.min(m.out / 10, c + m.out / 200); } } // ran dry: bigger cushion
+                          else if (now - m.calm > 1000) { m.calm = now; c = Math.max(m.floor, c - m.out / 1000); } // steady: 1 ms less
+                          if (c != m.cushion) { m.cushion = c; m.t.setBufferSizeInFrames(c + m.out / 33); }
+                          long head = m.t.getPlaybackHeadPosition() & 0xffffffffL;
+                          if (head != m.head) { m.head = head; m.moved = now; }
+                          m.q += ((m.written - head) - m.q) * 0.1; // frames queued, smoothed
+                          // stale: skip. Only while it plays: Android (re)starts a track only once its buffer is full
+                          if (now - m.moved < 150 && m.q > c + m.out / 100) { m.q -= s.length; m.drops++; return; }
+                          int n = m.t.write(s, 0, s.length, AudioTrack.WRITE_NON_BLOCKING);
+                          if (n > 0) m.written += n;
+                          if (n < s.length) m.drops++;
+                          level(m, s);
+                          if (m.t.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) m.t.play(); // Android starts it once the cushion is filled
                       }
                   }
-                  // debug readout for the emulator test (tests/emulator/mic.js): what the track is really doing
+                  // debug readout (the emulator test, tests/emulator/mic.js, and the delay the phone shows): what the track is really doing
                   @JavascriptInterface
                   public String stats(String id) {
                       synchronized (mics) {
@@ -219,25 +247,24 @@ jobs:
                           if (m == null) return "null";
                           AudioTimestamp ts = new AudioTimestamp();
                           String lat = "null"; // written but not yet heard, in ms, per the output's own timestamp
-                          if (m.t.getTimestamp(ts)) lat = String.valueOf(Math.round((m.written - ts.framePosition - (System.nanoTime() - ts.nanoTime) * m.rate / 1e9) * 1000 / m.rate));
-                          int halLat = -1;
-                          try { halLat = (Integer) AudioTrack.class.getMethod("getLatency").invoke(m.t); } catch (Exception e) { /* hidden API refused */ }
-                          AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+                          if (m.t.getTimestamp(ts)) lat = String.valueOf(Math.round((m.written - ts.framePosition - (System.nanoTime() - ts.nanoTime) * m.out / 1e9) * 1000 / m.out));
                           return String.format(java.util.Locale.US,
-                              "{\"rate\":%d,\"nativeRate\":%s,\"burst\":%s,\"written\":%d,\"head\":%d,\"underruns\":%d,\"drops\":%d,\"bufferFrames\":%d,\"capacityFrames\":%d,\"perfMode\":%d,\"state\":%d,\"rms\":%.4f,\"peak\":%.4f,\"latencyMs\":%s,\"trackLatencyMs\":%d}",
-                              m.rate, am.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE), am.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER), m.written,
-                              m.t.getPlaybackHeadPosition() & 0xffffffffL, m.t.getUnderrunCount(), m.drops, m.t.getBufferSizeInFrames(), m.t.getBufferCapacityInFrames(),
-                              m.t.getPerformanceMode(), m.t.getPlayState(), m.rms, m.peak, lat, halLat);
+                              "{\"rate\":%d,\"out\":%d,\"burst\":%d,\"written\":%d,\"head\":%d,\"underruns\":%d,\"drops\":%d,\"cushionMs\":%d,\"queuedMs\":%d,\"bufferFrames\":%d,\"perfMode\":%d,\"state\":%d,\"rms\":%.4f,\"peak\":%.4f,\"latencyMs\":%s}",
+                              m.rate, m.out, prop(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER, -1), m.written, m.t.getPlaybackHeadPosition() & 0xffffffffL, m.t.getUnderrunCount(), m.drops,
+                              m.cushion * 1000 / m.out, Math.round(m.q * 1000 / m.out), m.t.getBufferSizeInFrames(), m.t.getPerformanceMode(), m.t.getPlayState(), m.rms, m.peak, lat);
                       }
                   }
+                  // plays out what is queued (short sounds like the delay-test click start this way), then frees the track
                   @JavascriptInterface
-                  public void stop(String id) { synchronized (mics) { Mic m = mics.remove(id); if (m != null) m.t.release(); } }
+                  public void stop(String id) {
+                      synchronized (mics) { Mic m = mics.remove(id); if (m != null) { m.t.stop(); new Handler(android.os.Looper.getMainLooper()).postDelayed(m.t::release, 1000); } }
+                  }
               }
 
-              private static void level(Mic m, byte[] pcm) { // RMS and peak of what was just handed to the track (0..1)
+              private static void level(Mic m, short[] s) { // RMS and peak of what was just handed to the track (0..1)
                   double e = 0, p = 0;
-                  for (int i = 0; i + 1 < pcm.length; i += 2) { double x = (short) ((pcm[i] & 0xff) | (pcm[i + 1] << 8)) / 32768.0; e += x * x; p = Math.max(p, Math.abs(x)); }
-                  m.rms = Math.sqrt(e / Math.max(1, pcm.length / 2)); m.peak = p;
+                  for (short v : s) { double x = v / 32768.0; e += x * x; p = Math.max(p, Math.abs(x)); }
+                  m.rms = Math.sqrt(e / Math.max(1, s.length)); m.peak = p;
               }
 
               private void offline(WebView v) {

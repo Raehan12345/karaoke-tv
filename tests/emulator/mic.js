@@ -54,6 +54,8 @@ const HOOK = `(function(){ if (window.__pk) return 'already';
       for (i = 0; i < d.length; i++) { s += d[i] * d[i]; if (Math.abs(d[i]) > p) p = Math.abs(d[i]); }
       P.rmsIn = Math.sqrt(s / d.length) / 32768; P.peakIn = p / 32768; P.id = c.peer;
       if (window.__inject) __inject(ab, c.peer);
+      if (window.__stallUntil > now) { P.held = P.held || []; P.held.push([c, ab]); return; }
+      if (P.held && P.held.length) { var q = P.held; P.held = []; q.forEach(function (x) { orig(x[0], x[1]); }); }
     }
     return orig(c, ab);
   };
@@ -151,12 +153,13 @@ function afTracks(tag) { // AudioFlinger's own view of the app's tracks
   const u0 = s[0].underruns, lat = s.map((x) => x.latencyMs).filter((x) => x != null);
   await sleep(10000);
   const s10 = await stats(id);
-  numbers.track = { rate: s10.rate, nativeRate: +s10.nativeRate, burst: +s10.burst, bufferFrames: s10.bufferFrames, capacityFrames: s10.capacityFrames, perfMode: s10.perfMode, trackLatencyMs: s10.trackLatencyMs };
+  numbers.track = { phoneRate: s10.rate, outputRate: s10.out, burstFrames: s10.burst, bufferFrames: s10.bufferFrames, cushionMs: s10.cushionMs, queuedMs: s10.queuedMs, perfMode: s10.perfMode };
   numbers.tvLatencyMs = { median: med(lat), min: Math.min(...lat), max: Math.max(...lat) };
-  numbers.underrunsPer10s = s10.underruns - u0; numbers.dropsTotal = s10.drops;
-  log('track', numbers.track, '| write->heard latency ms', numbers.tvLatencyMs, '| underruns in 10 s:', numbers.underrunsPer10s, '| packets dropped (queue full):', s10.drops);
+  numbers.underrunsPer10s = s10.underruns - u0; numbers.drops10s = s10.drops - s[0].drops;
+  log('track', numbers.track, '| write->heard latency ms', numbers.tvLatencyMs, '| in the last 10 s: underruns', numbers.underrunsPer10s, 'packets dropped', numbers.drops10s);
+  check(numbers.underrunsPer10s <= 5 && numbers.drops10s <= 20, `steady: ${numbers.underrunsPer10s} underruns and ${numbers.drops10s} dropped packets in 10 s (of 1000)`);
   check(s10.head > s[0].head && s10.state === 3, `AudioTrack is playing and its head advances (${s10.head - s[0].head} frames in ~15 s at ${s10.rate} Hz)`);
-  check(lat.length > 0 && med(lat) < 80, `TV pipeline (packet written -> output timestamp) median ${med(lat)} ms`);
+  check(lat.length > 0 && med(lat) < 100, `TV pipeline (packet written -> output timestamp) median ${med(lat)} ms`);
   check(Math.max(...lat.slice(-20)) < 150, `latency never piles up (max of last 20 samples ${Math.max(...lat.slice(-20))} ms)`);
   // phone -> TV one way: packet send time on the phone vs arrival on the TV (emulator clock offset measured over CDP)
   let best = { rt: 1e9, off: 0 };
@@ -171,6 +174,25 @@ function afTracks(tag) { // AudioFlinger's own view of the app's tracks
   numbers.phoneShows = await ph.evaluate(() => document.querySelector('#miclink').textContent);
   log('phone shows:', numbers.phoneShows);
   afTracks('playing');
+
+  // ---- 3b. Wi-Fi hiccups: every 0.5 s the TV gets nothing for 80 ms, then all of it at once. Delay must not build up.
+  const h0 = await stats(id);
+  await tv('window.__stallT = setInterval(function () { window.__stallUntil = performance.now() + 80; }, 500)');
+  const latS = (await sampleStats(id, 80)).map((x) => x.latencyMs).filter((x) => x != null);
+  await tv('clearInterval(__stallT); window.__stallUntil = 0');
+  const h1 = await stats(id);
+  await sleep(6000);
+  const latR = (await sampleStats(id, 30)).map((x) => x.latencyMs).filter((x) => x != null), h2 = await stats(id);
+  numbers.hiccups = { latencyDuringMedian: med(latS), latencyDuringMax: Math.max(...latS), underruns: h1.underruns - h0.underruns, drops: h1.drops - h0.drops, cushionMsAfter: h1.cushionMs, latencyAfterMedian: med(latR), cushionMs6sLater: h2.cushionMs };
+  log('80 ms hiccups every 0.5 s for ~10 s', numbers.hiccups);
+  check(Math.max(...latS) < 200 && med(latR) < 120, `hiccups: delay stays bounded (max ${Math.max(...latS)} ms) and settles back (median ${med(latR)} ms after)`);
+
+  // ---- 3c. phone at another sample rate than the TV output: resampled in the app, plays at the output rate
+  const rs = await tv(`(function(){ var s = '', i; for (i = 0; i < 480; i++) { var v = Math.round(8000 * Math.sin(i / 7)); s += String.fromCharCode(v & 255, (v >> 8) & 255); }
+    var b = btoa(s); for (i = 0; i < 3; i++) KaraokeAudio.write('rs', 48000, 1, b); var r = JSON.parse(KaraokeAudio.stats('rs')); KaraokeAudio.stop('rs'); return r; })()`);
+  log('30 ms from a 48 kHz phone:', rs);
+  const want = Math.round(1440 * rs.out / 48000);
+  check(rs.rate === 48000 && rs.out === numbers.track.outputRate && Math.abs(rs.written - want) <= 2, `a 48 kHz phone plays at the ${rs.out} Hz output rate (${rs.written} frames for 30 ms, expected ${want})`);
 
   // ---- 2. loudness: None at 100% / 30% / 400%
   const fx = (f) => ph.evaluate((f) => document.querySelector('[data-fx="' + f + '"]').click(), f);
@@ -197,12 +219,13 @@ function afTracks(tag) { // AudioFlinger's own view of the app's tracks
 
   // ---- 4. Measure delay: the TV's click plays natively; the fake mic can't hear it -> "Couldn't hear"
   await ph.evaluate(() => { document.querySelector('#measured').textContent = ''; });
+  const afBefore = afTracks('before-click').lines;
   await ph.click('#measure');
-  const ck = [];
-  for (let i = 0; i < 12; i++) { const x = await stats('click'); if (x && !x.__err) ck.push(x); await sleep(100); }
-  const ckLast = ck[ck.length - 1];
-  log('click track', ckLast || 'never created');
-  check(ck.length && ckLast.head > 0, 'TV click is played on the native track' + (ckLast ? ` (written ${ckLast.written}, played ${ckLast.head} frames)` : ''));
+  await sleep(1500);
+  const gone = afTracks('click').lines.filter((l) => /AT::remove|removeTrack_l/.test(l)).filter((l) => !afBefore.includes(l));
+  const played = gone.map((l) => parseInt((l.match(/\s([0-9A-F]{8})\s+\d+r\s/) || [])[1], 16)).filter((x) => x >= 0);
+  log('click track (AudioFlinger, frames played):', played);
+  check(played.some((x) => x > 0), `TV click is played on the native track (${Math.max(0, ...played)} frames)`);
   await ph.waitForFunction(() => document.querySelector('#measured').textContent && !/Listening/.test(document.querySelector('#measured').textContent), null, { timeout: 8000 }).catch(() => {});
   const m1 = await ph.evaluate(() => document.querySelector('#measured').textContent);
   log('phone shows:', m1);
