@@ -296,14 +296,18 @@ function afTracks(tag) { // AudioFlinger's own view of the app's tracks
         elPaused: a.paused, elTime: a.currentTime, muted: a.muted }; })()`);
     const jb = () => tv(`new Promise(function (r) { mics[${K}].call.peerConnection.getStats().then(function (st) { var o = null; st.forEach(function (x) { if (x.type === 'inbound-rtp' && x.kind === 'audio') o = x; });
       r(o && { jitterBufferMs: o.jitterBufferEmittedCount ? Math.round(o.jitterBufferDelay / o.jitterBufferEmittedCount * 1000) : null, concealed: o.concealedSamples, received: o.totalSamplesReceived }); }); })`);
-    const st = await comp(); log('compat path, Studio:', st, 'WebRTC receiver:', await jb());
-    check(st.rms > 0.02, `compat path: Studio is heard through Web Audio (RMS ${st.rms.toFixed(3)}, context ${st.ctx})`);
-    await p2.evaluate(() => document.querySelector('[data-fx="none"]').click()); await sleep(1500);
-    const t1 = await tv(`mics[${K}].currentTime`); await sleep(1000); const t2 = await tv(`mics[${K}].currentTime`);
-    const nst = await comp();
-    log('compat path, None:', nst, 'element time advanced', (t2 - t1).toFixed(2), 's per s; WebRTC receiver:', await jb());
-    check(!nst.muted && !nst.elPaused && t2 - t1 > 0.5, 'compat path: None plays straight from the call\'s audio element');
-    numbers.compat = { studioRms: +st.rms.toFixed(3), webAudioBaseLatencyMs: st.baseLatencyMs, webAudioOutputLatencyMs: st.outputLatencyMs, webrtc: await jb() };
+    const seen = {};
+    for (const f of ['studio', 'none', 'echo', 'reverb', 'stadium', 'studio']) {
+      await p2.evaluate((f) => document.querySelector('[data-fx="' + f + '"]').click(), f); await sleep(1500);
+      const x = await comp(); seen[f] = Math.max(seen[f] || 0, x.rms);
+      log(`compat path, ${f}:`, x);
+    }
+    const jbs = await jb(), af = afTracks('compat');
+    // Chromium's own output track for Web Audio: AudioFlinger's latency column (ms)
+    const chromeLat = af.lines.filter((l) => /\syes\s/.test(l)).map((l) => +((l.match(/([\d.]+) [kt]\s*$/) || [])[1])).filter((x) => x > 0);
+    numbers.compat = { rms: seen, webrtcJitterBufferMs: jbs && jbs.jitterBufferMs, webAudioBaseLatencyMs: (await comp()).baseLatencyMs, chromiumTrackLatencyMs: chromeLat };
+    log('compat path numbers', numbers.compat);
+    check(Object.keys(seen).every((f) => seen[f] > 0.02), 'compat path: every effect is heard through Web Audio (' + Object.keys(seen).map((f) => f + ' ' + seen[f].toFixed(2)).join(', ') + ')');
   }
   await ctx2.close();
 
