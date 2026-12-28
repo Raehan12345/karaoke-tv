@@ -68,6 +68,7 @@ def split(title):
     t = re.sub(r'(?i)(?<![a-z])(karaoke|instrumental|ktv)(?![a-z]).*$', '', t)  # "... - Karaoke Version from Zoom Karaoke"
     t = re.sub(r'(?i)\b((fe)?male|lower|higher|low|high)\s+key\b.*$', '', t)  # "... FEMALE KEY"
     t = re.sub(r'(?<=[%s])-(?=[%s])' % (HAN, HAN), ' - ', t)     # "陳雷-歡喜就好"
+    t = re.sub(r'\b([A-Z]{1,3}) ?/ ?([A-Z]{1,3})\b', r'\1/\2', t)  # band names "AC / DC", not a separator
     parts = [re.sub(r'\s+', ' ', p.strip(' -–—:"')) for p in re.split(r'\s[-–—/]\s', ' ' + t + ' ')]
     parts = [p for p in parts if p]
     if len(parts) == 1:                                          # "陳淑樺 李宗盛 你走你的路": artist(s), last word = song
@@ -266,6 +267,7 @@ def main():
 
 def selftest():
     cases = [
+        ('Shoot to Thrill - AC / DC', ('Shoot to Thrill', 'AC/DC')), ('AC/DC - Hells Bells', ('AC/DC', 'Hells Bells')),
         ('Ed Sheeran - Perfect (Karaoke Version)', ('Ed Sheeran', 'Perfect')),
         ('Perfect - Ed Sheeran | Karaoke Version | KaraFun', ('Perfect', 'Ed Sheeran')),
         ('Ed Sheeran - Perfect - Karaoke Version from Zoom Karaoke', ('Ed Sheeran', 'Perfect')),
