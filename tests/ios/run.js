@@ -42,7 +42,11 @@ const tap = async (css) => {
   await wd('POST', S('/actions'), { actions: [{ type: 'pointer', id: 'finger', parameters: { pointerType: 'touch' }, actions: [
     { type: 'pointerMove', duration: 0, origin, x: 0, y: 0 }, { type: 'pointerDown', button: 0 }, { type: 'pause', duration: 80 }, { type: 'pointerUp', button: 0 }] }] });
   await sleep(300);
-  console.log('clicks after touch tap:', await js(() => (window.__p || {}).clicks || 0) - before);
+  if (await js(() => (window.__p || {}).clicks || 0) > before) return console.log('touch tap landed on ' + css);
+  // shortcut: the simulator often drops synthetic input; a script click is not a user gesture, so it relies on
+  // WebKit letting a capturing page start Web Audio (startMicLink resumes the AudioContext once the mic is live)
+  console.log('no touch either: script click on ' + css); report.scriptClicks = (report.scriptClicks || 0) + 1;
+  await js(new Function('document.querySelector(' + JSON.stringify(css) + ').click()'));
 };
 const type = async (css, text) => WK ? wk.fill(css, text) : wd('POST', S('/element/' + await el(css) + '/value'), { text });
 const shot = (name) => { try { if (WK) wk.screenshot({ path: `${OUT}/${name}.png` }); else execSync(`xcrun simctl io ${UDID} screenshot ${OUT}/${name}.png`, { stdio: 'ignore' }); } catch (e) { /* no screenshot */ } };
@@ -164,7 +168,8 @@ async function deployed() { // the live site must serve this checkout's phone + 
   report.supported = await js(() => navigator.mediaDevices.getSupportedConstraints());
   report.features = await js(() => ({ worklet: !!window.AudioWorkletNode, audioSession: !!navigator.audioSession, wakeLock: !!navigator.wakeLock, dc: !!window.RTCDataChannel }));
   console.log('supported constraints', JSON.stringify(report.supported), JSON.stringify(report.features));
-  await type('#name', 'iPhone');
+  await type('#name', 'iPhone').catch(() => {});
+  await js(() => { const n = document.querySelector('#name'); if (!n.value) { n.value = 'iPhone'; n.oninput(); } });
   await js(() => { document.activeElement.blur(); return document.querySelector('#name').value; }).then((v) => console.log('name field:', v)); // hide the keyboard (it covers the mic button)
   for (let i = 0; i < 120 && !/Connected/.test((await js(PHONE_SNAP)).status); i++) await sleep(500);
   check(/Connected/.test((await js(PHONE_SNAP)).status), 'phone connects to the TV over PeerJS', (await js(PHONE_SNAP)).status);
@@ -225,9 +230,15 @@ async function deployed() { // the live site must serve this checkout's phone + 
 
   // ---- app switch: iOS suspends audio; coming back must recover ----
   playTone();
+  await js(() => { const s = document.querySelector('#micvol'); s.value = 100; s.oninput(); });
   if (!WK) try {
-    execSync(`xcrun simctl launch ${UDID} com.apple.Preferences`); await sleep(4000);
-    execSync(`xcrun simctl launch ${UDID} com.apple.mobilesafari`); await sleep(4000);
+    const rate = async () => { const a = (await tv.evaluate(() => __stats())).packets; await sleep(1000); return (await tv.evaluate(() => __stats())).packets - a; };
+    report.switchRates = { before: await rate() };
+    execSync(`xcrun simctl launch ${UDID} com.apple.Preferences`); await sleep(3000);
+    report.switchRates.away = await rate();
+    execSync(`xcrun simctl launch ${UDID} com.apple.mobilesafari`); await sleep(3000);
+    report.switchRates.back = await rate(); await sleep(3000); report.switchRates.back6s = await rate();
+    console.log('TV packets/s around an app switch:', JSON.stringify(report.switchRates));
     p = await js(PHONE_SNAP); report.afterSwitch = p;
     console.log('after app switch:', JSON.stringify({ miclink: p.miclink, mic: p.mic, ctx: p.ctx, track: p.track && p.track.state, kept: p.track && p.track.kept }));
     if (!/live/.test(p.mic)) { await tap('#mic'); await sleep(4000); p = await js(PHONE_SNAP); }
