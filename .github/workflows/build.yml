@@ -226,7 +226,7 @@ jobs:
                           return String.format(java.util.Locale.US,
                               "{\"rate\":%d,\"nativeRate\":%s,\"burst\":%s,\"written\":%d,\"head\":%d,\"underruns\":%d,\"drops\":%d,\"bufferFrames\":%d,\"capacityFrames\":%d,\"perfMode\":%d,\"state\":%d,\"rms\":%.4f,\"peak\":%.4f,\"latencyMs\":%s,\"trackLatencyMs\":%d}",
                               m.rate, am.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE), am.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER), m.written,
-                              m.t.getPlaybackHeadPosition() & 0xffffffffL, m.t.getUnderrunCount(), m.drops, m.t.getBufferSizeInFrames(), m.t.getBufferCapacityFrames(),
+                              m.t.getPlaybackHeadPosition() & 0xffffffffL, m.t.getUnderrunCount(), m.drops, m.t.getBufferSizeInFrames(), m.t.getBufferCapacityInFrames(),
                               m.t.getPerformanceMode(), m.t.getPlayState(), m.rms, m.peak, lat, halLat);
                       }
                   }
