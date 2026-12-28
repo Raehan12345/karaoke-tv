@@ -115,6 +115,8 @@ jobs:
           import android.app.Activity;
           import android.media.AudioAttributes;
           import android.media.AudioFormat;
+          import android.media.AudioManager;
+          import android.media.AudioTimestamp;
           import android.media.AudioTrack;
           import android.util.Base64;
           import android.webkit.JavascriptInterface;
@@ -176,7 +178,7 @@ jobs:
               // and they play on a low-latency AudioTrack (one per phone; Android mixes them), skipping Web Audio's buffering.
               private final HashMap<String, Mic> mics = new HashMap<>();
               private volatile boolean paused;
-              private static class Mic { AudioTrack t; int rate, under, queued; float vol = -1; }
+              private static class Mic { AudioTrack t; int rate, under, queued, drops; float vol = -1; long written; double rms, peak; }
               private void micsOff() { paused = true; synchronized (mics) { for (Mic m : mics.values()) m.t.release(); mics.clear(); } }
               private class MicOut {
                   @JavascriptInterface
@@ -202,12 +204,40 @@ jobs:
                           if (m.vol != vol) { m.t.setVolume(vol); m.vol = vol; }
                           int u = m.t.getUnderrunCount();
                           if (u != m.under) { m.under = u; m.t.pause(); m.t.flush(); m.queued = 0; } // ran dry (Wi-Fi hiccup): rebuild a 20 ms cushion
-                          m.t.write(pcm, 0, pcm.length, AudioTrack.WRITE_NON_BLOCKING);
+                          int n = m.t.write(pcm, 0, pcm.length, AudioTrack.WRITE_NON_BLOCKING);
+                          if (n > 0) m.written += n / 2;
+                          if (n < pcm.length) m.drops++;
+                          level(m, pcm);
                           if (m.t.getPlayState() != AudioTrack.PLAYSTATE_PLAYING && ++m.queued >= 2) m.t.play();
+                      }
+                  }
+                  // debug readout for the emulator test (tests/emulator/mic.js): what the track is really doing
+                  @JavascriptInterface
+                  public String stats(String id) {
+                      synchronized (mics) {
+                          Mic m = mics.get(id);
+                          if (m == null) return "null";
+                          AudioTimestamp ts = new AudioTimestamp();
+                          String lat = "null"; // written but not yet heard, in ms, per the output's own timestamp
+                          if (m.t.getTimestamp(ts)) lat = String.valueOf(Math.round((m.written - ts.framePosition - (System.nanoTime() - ts.nanoTime) * m.rate / 1e9) * 1000 / m.rate));
+                          int halLat = -1;
+                          try { halLat = (Integer) AudioTrack.class.getMethod("getLatency").invoke(m.t); } catch (Exception e) { /* hidden API refused */ }
+                          AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+                          return String.format(java.util.Locale.US,
+                              "{\"rate\":%d,\"nativeRate\":%s,\"burst\":%s,\"written\":%d,\"head\":%d,\"underruns\":%d,\"drops\":%d,\"bufferFrames\":%d,\"capacityFrames\":%d,\"perfMode\":%d,\"state\":%d,\"rms\":%.4f,\"peak\":%.4f,\"latencyMs\":%s,\"trackLatencyMs\":%d}",
+                              m.rate, am.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE), am.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER), m.written,
+                              m.t.getPlaybackHeadPosition() & 0xffffffffL, m.t.getUnderrunCount(), m.drops, m.t.getBufferSizeInFrames(), m.t.getBufferCapacityFrames(),
+                              m.t.getPerformanceMode(), m.t.getPlayState(), m.rms, m.peak, lat, halLat);
                       }
                   }
                   @JavascriptInterface
                   public void stop(String id) { synchronized (mics) { Mic m = mics.remove(id); if (m != null) m.t.release(); } }
+              }
+
+              private static void level(Mic m, byte[] pcm) { // RMS and peak of what was just handed to the track (0..1)
+                  double e = 0, p = 0;
+                  for (int i = 0; i + 1 < pcm.length; i += 2) { double x = (short) ((pcm[i] & 0xff) | (pcm[i + 1] << 8)) / 32768.0; e += x * x; p = Math.max(p, Math.abs(x)); }
+                  m.rms = Math.sqrt(e / Math.max(1, pcm.length / 2)); m.peak = p;
               }
 
               private void offline(WebView v) {
