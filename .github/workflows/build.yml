@@ -177,7 +177,7 @@ jobs:
               // Low-latency phone mics (Android 8+). The page hands each phone's 10 ms PCM packets here (effects and volume
               // already applied) and they play on an AudioTrack per phone at the output's own sample rate (Android mixes them).
               // The cushion adapts like a jitter buffer: starts at the output's period + 20 ms (>= 40 ms), grows 5 ms when the
-              // track runs dry, creeps back when steady; anything queued beyond cushion + 10 ms is stale and is dropped,
+              // track runs dry, shrinks 2 ms/s when steady; anything queued beyond cushion + 10 ms is stale and is dropped,
               // so delay never builds up (hard cap: cushion + 30 ms).
               private final HashMap<String, Mic> mics = new HashMap<>();
               private volatile boolean paused;
@@ -225,7 +225,7 @@ jobs:
                           long now = android.os.SystemClock.uptimeMillis();
                           int u = m.t.getUnderrunCount(), c = m.cushion;
                           if (u != m.under) { m.under = u; m.calm = now; if (now - m.grown > 250) { m.grown = now; c = Math.min(m.out / 10, c + m.out / 200); } } // ran dry: bigger cushion
-                          else if (now - m.calm > 1000) { m.calm = now; c = Math.max(m.floor, c - m.out / 1000); } // steady: 1 ms less
+                          else if (now - m.calm > 1000) { m.calm = now; c = Math.max(m.floor, c - m.out / 500); } // steady: 2 ms less
                           if (c != m.cushion) { m.cushion = c; m.t.setBufferSizeInFrames(c + m.out / 33); }
                           long head = m.t.getPlaybackHeadPosition() & 0xffffffffL;
                           if (head != m.head) { m.head = head; m.moved = now; }
