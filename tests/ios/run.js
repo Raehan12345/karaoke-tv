@@ -23,11 +23,13 @@ async function wd(method, p, body) {
   return j.value;
 }
 const S = (p) => '/session/' + sid + p;
-const js = (fn, ...args) => wd('POST', S('/execute/sync'), { script: 'return (' + fn + ').apply(null, arguments)', args });
+// PHONE=webkit: Playwright WebKit with its mock mic instead of the simulator (fallback: WebKit code paths, not iOS)
+const WK = process.env.PHONE === 'webkit'; let wk = null;
 const el = async (css) => Object.values(await wd('POST', S('/element'), { using: 'css selector', value: css }))[0];
-const tap = async (css) => wd('POST', S('/element/' + await el(css) + '/click'), {});
-const type = async (css, text) => wd('POST', S('/element/' + await el(css) + '/value'), { text });
-const shot = (name) => { try { execSync(`xcrun simctl io ${UDID} screenshot ${OUT}/${name}.png`, { stdio: 'ignore' }); } catch (e) { /* no screenshot */ } };
+const js = (fn) => WK ? wk.evaluate(fn) : wd('POST', S('/execute/sync'), { script: 'return (' + fn + ').apply(null, arguments)', args: [] });
+const tap = async (css) => WK ? wk.click(css) : wd('POST', S('/element/' + await el(css) + '/click'), {});
+const type = async (css, text) => WK ? wk.fill(css, text) : wd('POST', S('/element/' + await el(css) + '/value'), { text });
+const shot = (name) => { try { if (WK) wk.screenshot({ path: `${OUT}/${name}.png` }); else execSync(`xcrun simctl io ${UDID} screenshot ${OUT}/${name}.png`, { stdio: 'ignore' }); } catch (e) { /* no screenshot */ } };
 
 // ---- instrumentation ----
 // TV: copy every mic packet before the DSP touches it (rate header, size, gaps, raw level, tone frequency)
@@ -118,7 +120,15 @@ async function deployed() { // the live site must serve this checkout's phone + 
   console.log('TV code', code);
 
   // ---- phone: Mobile Safari on the simulator ----
-  const drv = spawn('safaridriver', ['-p', '4444'], { stdio: 'inherit' }); await sleep(2000);
+  const remoteUrl = BASE + 'remote.html?v=' + Date.now() + '#karaoke-tv-' + code;
+  let drv = null;
+  if (WK) {
+    const wb = await require('playwright').webkit.launch();
+    const wctx = await wb.newContext(); await wctx.grantPermissions(['microphone']).catch((e) => console.log('grantPermissions:', e.message));
+    wk = await wctx.newPage(); wk.on('pageerror', (e) => console.log('phone pageerror', e.message)); wk.on('console', (m) => /error/i.test(m.type()) && console.log('phone console', m.text()));
+    await wk.goto(remoteUrl);
+  } else {
+  drv = spawn('safaridriver', ['-p', '4444'], { stdio: 'inherit' }); await sleep(2000);
   const caps = { browserName: 'safari', platformName: 'iOS', 'safari:useSimulator': true, 'safari:deviceType': 'iPhone' };
   let ses;
   for (const extra of [{ 'safari:deviceUDID': UDID }, {}, { 'safari:deviceUDID': UDID }]) {
@@ -126,7 +136,8 @@ async function deployed() { // the live site must serve this checkout's phone + 
   }
   if (!ses) throw new Error('no Safari WebDriver session');
   sid = ses.sessionId; report.caps = ses.capabilities; console.log('Safari session', JSON.stringify(ses.capabilities));
-  await wd('POST', S('/url'), { url: BASE + 'remote.html?v=' + Date.now() + '#karaoke-tv-' + code });
+  await wd('POST', S('/url'), { url: remoteUrl });
+  }
   report.ua = await js(() => navigator.userAgent); console.log(report.ua);
   report.hook = await js(PHONE_HOOK);
   report.supported = await js(() => navigator.mediaDevices.getSupportedConstraints());
@@ -191,7 +202,7 @@ async function deployed() { // the live site must serve this checkout's phone + 
 
   // ---- app switch: iOS suspends audio; coming back must recover ----
   playTone();
-  try {
+  if (!WK) try {
     execSync(`xcrun simctl launch ${UDID} com.apple.Preferences`); await sleep(4000);
     execSync(`xcrun simctl launch ${UDID} com.apple.mobilesafari`); await sleep(4000);
     p = await js(PHONE_SNAP); report.afterSwitch = p;
@@ -207,6 +218,6 @@ async function deployed() { // the live site must serve this checkout's phone + 
   save();
   const failed = report.checks.filter((c) => !c.ok);
   console.log(`\n${report.checks.length - failed.length}/${report.checks.length} checks passed`);
-  await wd('DELETE', S('')).catch(() => {}); drv.kill(); if (tone) tone.kill(); await browser.close();
+  if (drv) { await wd('DELETE', S('')).catch(() => {}); drv.kill(); } if (tone) tone.kill(); await browser.close();
   process.exit(failed.length ? 1 : 0);
 })().catch((e) => { console.error(e); report.fatal = String(e.stack || e); save(); process.exit(2); });

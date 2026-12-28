@@ -21,3 +21,16 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: ios-mic, path: out/ }
+  webkit:  # fallback: same test with Playwright WebKit (mock mic) as the phone; WebKit code paths, not iOS
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - run: npm i --no-save playwright && npx playwright install --with-deps chromium webkit
+      - run: node tests/ios/run.js
+        env: { PHONE: webkit }
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: webkit-mic, path: out/ }

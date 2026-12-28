@@ -276,6 +276,37 @@ function afTracks(tag) { // AudioFlinger's own view of the app's tracks
   check(latEnd.length && med(latEnd) < 80, `latency after all that still low (median ${med(latEnd)} ms)`);
   afTracks('end');
 
+  // ---- 6. compatibility path (a phone browser without AudioWorklet falls back to a WebRTC call): does the TV play it,
+  // effects included, and how much delay does that path add? (the user's first report matched this path)
+  await ph.click('#mic'); await sleep(1000);
+  const ctx2 = await browser.newContext({ permissions: ['microphone'] });
+  await ctx2.addInitScript(() => { delete window.AudioWorkletNode; });
+  const p2 = await ctx2.newPage(); p2.on('pageerror', (e) => { phErrs.push(e.message); log('phone2 exception', e.message); });
+  await p2.goto(`${BASE}/remote.html#${peerId}`); await p2.fill('#name', 'Old');
+  await p2.waitForFunction(() => /Connected/.test(document.querySelector('#status').textContent), null, { timeout: 60000 });
+  await p2.click('#mic');
+  const cid2 = await tvUntil('(function(){for(var k in mics) if (mics[k].call && mics[k].fx) return k})()', 20000);
+  check(!!cid2, 'compat path: the TV answers the call and builds the effects chain');
+  if (cid2) {
+    const K = JSON.stringify(cid2);
+    await sleep(3000);
+    const comp = async () => tv(`(function(){ var a = mics[${K}]; if (!a.__an) { a.__an = actx.createAnalyser(); a.__an.fftSize = 2048; a.fx.out.connect(a.__an); }
+      var d = new Float32Array(2048), s = 0, i; a.__an.getFloatTimeDomainData(d); for (i = 0; i < d.length; i++) s += d[i] * d[i];
+      return { rms: Math.sqrt(s / d.length), ctx: actx.state, baseLatencyMs: Math.round((actx.baseLatency || 0) * 1000), outputLatencyMs: Math.round((actx.outputLatency || 0) * 1000),
+        elPaused: a.paused, elTime: a.currentTime, muted: a.muted }; })()`);
+    const jb = () => tv(`new Promise(function (r) { mics[${K}].call.peerConnection.getStats().then(function (st) { var o = null; st.forEach(function (x) { if (x.type === 'inbound-rtp' && x.kind === 'audio') o = x; });
+      r(o && { jitterBufferMs: o.jitterBufferEmittedCount ? Math.round(o.jitterBufferDelay / o.jitterBufferEmittedCount * 1000) : null, concealed: o.concealedSamples, received: o.totalSamplesReceived }); }); })`);
+    const st = await comp(); log('compat path, Studio:', st, 'WebRTC receiver:', await jb());
+    check(st.rms > 0.02, `compat path: Studio is heard through Web Audio (RMS ${st.rms.toFixed(3)}, context ${st.ctx})`);
+    await p2.evaluate(() => document.querySelector('[data-fx="none"]').click()); await sleep(1500);
+    const t1 = await tv(`mics[${K}].currentTime`); await sleep(1000); const t2 = await tv(`mics[${K}].currentTime`);
+    const nst = await comp();
+    log('compat path, None:', nst, 'element time advanced', (t2 - t1).toFixed(2), 's per s; WebRTC receiver:', await jb());
+    check(!nst.muted && !nst.elPaused && t2 - t1 > 0.5, 'compat path: None plays straight from the call\'s audio element');
+    numbers.compat = { studioRms: +st.rms.toFixed(3), webAudioBaseLatencyMs: st.baseLatencyMs, webAudioOutputLatencyMs: st.outputLatencyMs, webrtc: await jb() };
+  }
+  await ctx2.close();
+
   // ---- errors
   const lc = adb('logcat -d');
   const exc = lc.split('\n').filter((l) => /AndroidRuntime|FATAL EXCEPTION|karaoke.*Exception|W System.err/.test(l));
