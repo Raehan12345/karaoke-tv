@@ -1,0 +1,23 @@
+# Phone mic on an iPhone: real Mobile Safari in an iOS Simulator sends the mic to the live TV page (by hand: Actions > Run workflow).
+name: iOS mic test
+on: workflow_dispatch
+jobs:
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Virtual mic (BlackHole)
+        run: bash tests/ios/audio.sh
+      - name: Boot iPhone simulator
+        run: bash tests/ios/sim.sh >> $GITHUB_ENV
+      - name: Playwright (TV page)
+        run: npm i --no-save playwright && npx playwright install chromium
+      - name: Test
+        env: { TONE: /tmp/tone440.wav }
+        run: node tests/ios/run.js
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: ios-mic, path: out/ }
