@@ -352,7 +352,8 @@ function dropCall() { if (micCall) { var c = micCall; micCall = null; c.close();
 
 // low-latency mic: raw 10 ms PCM packets over an unordered, no-retransmit DataChannel on the existing TV link.
 // Skips WebRTC's call codec and jitter buffer (much less delay, full-quality sound). The TV answers every 0.5 s;
-// no answer within 3 s (old TV browser, no AudioWorklet) = use the WebRTC call instead.
+// No answer = use the WebRTC call instead: after 4 s if the TV never opened its end of the channel (old TV browser),
+// after 12 s if it did (it can do low latency, its audio is just slow to start: don't drop to the laggy call for that).
 var AC = window.AudioContext || window.webkitAudioContext, MIC_DC = 100, micCtx = null, pcm = null;
 function startMicLink() {
   dropCall(); dropPcm();
@@ -362,7 +363,7 @@ function startMicLink() {
   try { link.dc = conn.micDc = conn.micDc || pc.createDataChannel('mic', { negotiated: true, id: MIC_DC, ordered: false, maxRetransmits: 0 }); } catch (e) { return startCall(); }
   pcm = link; link.dc.binaryType = 'arraybuffer';
   var fallback = function () { if (pcm === link && !link.ok) { dropPcm(); if (conn && conn.open) conn.send({ t: 'micoff' }); startCall(); } };
-  link.timer = setTimeout(fallback, 4000);
+  link.timer = setTimeout(function () { if (link.dc.readyState === 'open') link.timer = setTimeout(fallback, 8000); else fallback(); }, 4000);
   sendVol(); sendFx(); showLink(); linkCheck();
   if (micCtx.state === 'suspended') micCtx.resume();
   micCtx.mod = micCtx.mod || micCtx.audioWorklet.addModule('mic-worklet.js');

@@ -23,8 +23,13 @@ Em.prototype.emit = function (e, a) { ((this.h || {})[e] || []).slice().forEach(
 var ctl = new BroadcastChannel('ctl');
 // test knobs: __cut (TV drops incoming mic packets), __hold (phone holds packets back, released by __flush)
 function DC(name, side) {
-  var d = this; d.readyState = 'open'; d.bufferedAmount = 0; d.side = side; d.bc = new BroadcastChannel(name);
-  d.bc.onmessage = function (e) { if (e.data.side !== side && d.onmessage && !window.__cut) { if (window.__xform) __xform(e.data.ab); d.onmessage({ data: e.data.ab }); } };
+  // opens once the other side has made its end too (a TV that can't take the low-latency mic never does)
+  var d = this; d.readyState = 'connecting'; d.bufferedAmount = 0; d.side = side; d.bc = new BroadcastChannel(name);
+  d.bc.onmessage = function (e) {
+    if (e.data.hello) { if (e.data.hello !== side && d.readyState !== 'open') { d.readyState = 'open'; d.bc.postMessage({ hello: side }); } return; }
+    if (e.data.side !== side && d.onmessage && !window.__cut) { if (window.__xform) __xform(e.data.ab); d.onmessage({ data: e.data.ab }); }
+  };
+  d.bc.postMessage({ hello: side });
   window.__dc = d;
 }
 DC.prototype.send = function (ab) { if (window.__hold) return (window.__held = window.__held || []).push(ab); this.bc.postMessage({ side: this.side, ab: ab }); };
@@ -245,6 +250,15 @@ async function phone(ctx, base, name, init) {
   await until(rC, () => window.__call && __call.stream, undefined, 8000);
   ok(await ev(tvC, () => Object.keys(mics).length === 0), 'old TV browser without AudioWorklet: phone falls back to the call after a few seconds');
   ok(tvC.errs.length + rC.errs.length === 0, 'no script errors');
+  await ctx.close();
+  // TV that has the channel open but whose audio is slow to start (no answer yet): keep trying low latency for 12 s
+  ctx = await browser.newContext();
+  const tvD = await page(ctx, base, '/index.html', () => { window.__cut = true; });
+  const rD = await phone(ctx, base, 'Fay');
+  await rD.waitForTimeout(6000);
+  ok(await ev(rD, () => !window.__call && pcm && pcm.dc.readyState === 'open'), 'TV channel open but no answer: still on low latency after 6 s');
+  await until(rD, () => window.__call && __call.stream, undefined, 9000);
+  ok(true, '...and falls back to the call after 12 s');
   await ctx.close();
 
   await browser.close(); srv.close();
