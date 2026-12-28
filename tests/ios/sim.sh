@@ -11,4 +11,9 @@ xcrun simctl boot "$UDID" >&2
 xcrun simctl bootstatus "$UDID" -b >&2
 xcrun simctl privacy "$UDID" grant microphone com.apple.mobilesafari >&2 || true
 sudo safaridriver --enable >&2 || true
+# Safari must be up (first launch is slow) before safaridriver looks for it
+for k in WebKitRemoteAutomationEnabled RemoteAutomationEnabled WebKitDeveloperExtras; do xcrun simctl spawn "$UDID" defaults write com.apple.mobilesafari $k -bool YES >&2 || true; done
+xcrun simctl launch "$UDID" com.apple.mobilesafari >&2; sleep 20
+xcrun simctl spawn "$UDID" launchctl list 2>/dev/null | grep -iE "webinspector|safari|webkit" >&2
+launchctl list | grep -iE "webdriver|webinspector" >&2; ps aux | grep -iE "webinspector|webdriverd" | grep -v grep >&2
 echo "UDID=$UDID"

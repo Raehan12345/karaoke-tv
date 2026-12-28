@@ -119,9 +119,12 @@ async function deployed() { // the live site must serve this checkout's phone + 
 
   // ---- phone: Mobile Safari on the simulator ----
   const drv = spawn('safaridriver', ['-p', '4444'], { stdio: 'inherit' }); await sleep(2000);
-  const caps = { browserName: 'safari', platformName: 'iOS', 'safari:useSimulator': true };
-  if (UDID) caps['safari:deviceUDID'] = UDID;
-  const ses = await wd('POST', '/session', { capabilities: { alwaysMatch: caps } });
+  const caps = { browserName: 'safari', platformName: 'iOS', 'safari:useSimulator': true, 'safari:deviceType': 'iPhone' };
+  let ses;
+  for (const extra of [{ 'safari:deviceUDID': UDID }, {}, { 'safari:deviceUDID': UDID }]) {
+    try { ses = await wd('POST', '/session', { capabilities: { alwaysMatch: Object.assign({}, caps, extra) } }); break; } catch (e) { console.log('session attempt failed:', String(e).slice(0, 300)); await sleep(5000); }
+  }
+  if (!ses) throw new Error('no Safari WebDriver session');
   sid = ses.sessionId; report.caps = ses.capabilities; console.log('Safari session', JSON.stringify(ses.capabilities));
   await wd('POST', S('/url'), { url: BASE + 'remote.html?v=' + Date.now() + '#karaoke-tv-' + code });
   report.ua = await js(() => navigator.userAgent); console.log(report.ua);
